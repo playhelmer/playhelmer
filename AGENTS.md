@@ -7,6 +7,8 @@ Before starting work, read VISION.md, MESSAGING.md, DECISIONS.md, and README.md.
 - Record important decisions and their rationale; mark unconfirmed assumptions explicitly. Retain third-party license and attribution requirements (see THIRD_PARTY_NOTICES.md).
 - The cc-sdd scaffolding is development tooling, not a PlayHelmer runtime dependency. Installed version: 3.1.0; reproduce with `npx cc-sdd@3.1.0 --codex-skills --lang ja` and review changes before updating.
 
+- After `$kiro-steering`, use `$grill-me` (with its `grilling` companion) to clarify MVP scope and requirements. Use Japanese for the interview; respect the user's preferred question cadence and obtain confirmation before writing agreed results into cc-sdd specs. The interview alone does not authorize implementation. If the host cannot delegate fact-finding, inspect available evidence directly instead. The skills are pinned to Matt Pocock's upstream revision `349eb107553f051004ac8fb48323ba4e0e804193` and remain development-only tooling.
+
 ---
 
 # Agentic SDLC and Spec-Driven Development
