@@ -31,8 +31,8 @@
 
 ### OpenAI の実モデル接続と利用量
 
-- OpenAI の公式 API 型定義に、Responses の `text.format`、厳格な JSON Schema、`store` と入出力の利用量がある。公式モデル型には `gpt-5-mini-2025-08-07` の固定名がある。実モデルは導入例から Node.js の `fetch` で接続する。利用権、モデルの継続提供、実際に使う出力スキーマの適合は未確認。[Responses API](https://platform.openai.com/docs/api-reference/responses/create) · [公式レスポンス型](https://github.com/openai/openai-node/blob/main/src/resources/responses/responses.ts) · [公式モデル型](https://github.com/openai/openai-node/blob/main/src/resources/shared.ts)
-- 利用量は要求の実測値から記録する。入力、キャッシュ済み入力、出力に測定時点の価格を適用し、価格を製品コードに固定しない。応答がなく利用量を得られない要求の課金額は不明として扱う。[API 料金](https://openai.com/api/pricing/) · [GPT-5 mini](https://platform.openai.com/docs/models/gpt-5-mini)
+- OpenAI の公式 API 型定義に、Responses の `text.format`、厳格な JSON Schema、`store` と入出力の利用量がある。利用環境で許可されるモデルに合わせ、利用者の承認を受けて導入例の指定を `gpt-6-luna` に変更した。実モデルは導入例から Node.js の `fetch` で接続する。[先行検証](../../../spikes/README.md) で最小の二形式を受信した。継続提供と本番用スキーマの適合は未確認。[Responses API](https://platform.openai.com/docs/api-reference/responses/create) · [公式レスポンス型](https://github.com/openai/openai-node/blob/main/src/resources/responses/responses.ts) · [公式モデル型](https://github.com/openai/openai-node/blob/main/src/resources/shared.ts)
+- 利用量は要求の実測値から記録する。入力、キャッシュ済み入力、出力に測定時点の価格を適用し、価格を製品コードに固定しない。応答がなく利用量を得られない要求の課金額は不明として扱う。[API 料金](https://openai.com/api/pricing/) · [モデル一覧](https://platform.openai.com/docs/models)
 
 ## アーキテクチャの比較
 
