@@ -36,7 +36,7 @@ test('distinguishes refusal, incomplete output, malformed JSON and missing usage
     ['completed', { type: 'output_text', text: '{' }, 'invalid-json'],
     ['completed', { type: 'output_text', text: '{"action":"fill","label":"Last Name"}' }, 'invalid']
   ] as const) {
-    const response = { model: 'gpt-5-mini-2025-08-07', id: 'fixture', status,
+    const response = { model: 'gpt-6-luna', id: 'fixture', status,
       output: [{ type: 'message', content: [item] }] }
     assert.equal((await probe('propose', 'fixture', async () => Response.json(response))).status, expected)
   }

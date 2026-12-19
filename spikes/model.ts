@@ -1,4 +1,4 @@
-const model = 'gpt-5-mini-2025-08-07'
+const model = 'gpt-6-luna'
 const cases = {
   interpret: { input: '姓 Helmerwick で登録する。姓と根拠の引用を返す。',
     fields: { lastName: 'Helmerwick', quote: '姓 Helmerwick' } },
@@ -19,12 +19,12 @@ export async function probe(name: keyof typeof cases, key: string, send = fetch,
       body: JSON.stringify({ model, input, store: false,
         text: { format: { type: 'json_schema', name, strict: true, schema } } })
     })
-    if (!response.ok) return { status: response.status === 401 ? 'auth' :
+    if (!response.ok) return { status: [401, 403].includes(response.status) ? 'auth' :
       response.status === 429 ? 'rate' : 'http-' + response.status }
     const data = await response.json()
     const usage = data.usage
     const tokens = [usage?.input_tokens, usage?.output_tokens, usage?.total_tokens]
-    const meta = { model, id: typeof data.id === 'string' ? data.id : undefined,
+    const meta = { model, returned: typeof data.model === 'string' ? data.model : undefined, id: typeof data.id === 'string' ? data.id : undefined,
       tokens: tokens.every(n => Number.isSafeInteger(n) && n >= 0) ? tokens : null }
     if (data.status !== 'completed') return { ...meta, status: 'incomplete' }
     const content = data.output.find((o: { type: string }) => o.type === 'message')?.content
@@ -48,4 +48,10 @@ if (import.meta.main) {
     console.log(name, result)
     if (result.status !== 'completed') { process.exitCode = 1; break }
   }
+}
+
+if (import.meta.main && process.argv.includes('--live') && !process.exitCode) {
+  const result = await probe('interpret', process.env.OPENAI_API_KEY!, fetch, 1)
+  console.log('deadline', result)
+  if (result.status !== 'timeout') process.exitCode = 1
 }

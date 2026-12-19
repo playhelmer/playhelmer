@@ -98,7 +98,7 @@ flowchart LR
 | ランタイム | Node.js 24 LTS、TypeScript の `strict` | 導入先の Playwright と同じ実行環境に載せ、モデル・ファイル境界の入力を検証する。TypeScript の版は導入例のロックファイルで固定する。 |
 | テスト | `@playwright/test` 1.66.1 と対応する Chromium | 公開 API の参照基準。導入先と同じ `@playwright/test` インスタンスを peer dependency として利用する。動作確認対象は固定版一組とする。 |
 | 試験対象 | Spring Petclinic `3be767b4d6ebde5e331302c546d31a3e6884737c`、JDK 17、Maven Wrapper、デフォルトの H2 | アプリの動作契約を特定して初期化手順を再現できるようにする。DB へのアクセスは Petclinic の所有範囲。 |
-| モデル | 導入例は OpenAI Responses API、`gpt-5-mini-2025-08-07` | 本文の解釈と次の操作を構造化出力で提案する。Node.js の `fetch` を使い、キーと通信は必要な AI 経路でだけ利用する。 |
+| モデル | 導入例は OpenAI Responses API、`gpt-6-luna` | 本文の解釈と次の操作を構造化出力で提案する。Node.js の `fetch` を使い、キーと通信は必要な AI 経路でだけ利用する。 |
 | 永続化 | ローカルファイル、JSON、標準 Playwright JavaScript | 履歴と閲覧可能なコードを残す。原子的なファイル更新をサポートするローカル FS を前提とする。 |
 
 採用候補の組み合わせ、モデルの信頼性、ネットワーク制限は文書で確認できる範囲と設計上の前提を区別する。[調査と未検証事項](research.md)
@@ -312,9 +312,9 @@ fixture は既存の `page` と `testInfo`、対象セッション、環境識�
 
 ### MVP の実モデル接続例
 
-`examples/petclinic/openai-model.ts` は Node.js の `fetch` から `POST https://api.openai.com/v1/responses` を呼ぶ。モデルは `gpt-5-mini-2025-08-07` を指定する。対象 spec の明示的な AI 有効設定時だけ、遅延接続内で `OPENAI_API_KEY` を読み取る。本文の解釈と操作提案は別の `text.format` の JSON Schema を使用し、`strict: true` とする。毎回必要な入力だけを送り、`store: false` を指定する。アプリの通信とモデル接続の宛先は別の許可境界を持つ。
+`examples/petclinic/openai-model.ts` は Node.js の `fetch` から `POST https://api.openai.com/v1/responses` を呼ぶ。モデルは `gpt-6-luna` を指定する。対象 spec の明示的な AI 有効設定時だけ、遅延接続内で `OPENAI_API_KEY` を読み取る。本文の解釈と操作提案は別の `text.format` の JSON Schema を使用し、`strict: true` とする。毎回必要な入力だけを送り、`store: false` を指定する。アプリの通信とモデル接続の宛先は別の許可境界を持つ。
 
-モデルに直接使わせる API ツールは設定しない。エンドポイントのリダイレクトを拒否し、HTTP 要求の再試行を設けず、構造化応答をローカルでも検証する。refusal、未完了応答、無効な JSON、タイムアウト、認証・レート制限エラーは区別して記録し、必要な提案を得られない場合は判定不能。秘密情報や本文と関係のない応答内容はログに出さない。記録するのはモデル・応答識別子・応答の分類・利用量の計測値。接続先でのデータの扱いはサービスの契約に従う。指定モデルの利用権、固定版の応答形式と利用量、実画面での成功率は未検証。[Responses API](https://platform.openai.com/docs/api-reference/responses/create) · [GPT-5 mini](https://platform.openai.com/docs/models/gpt-5-mini)
+モデルに直接使わせる API ツールは設定しない。エンドポイントのリダイレクトを拒否し、HTTP 要求の再試行を設けず、構造化応答をローカルでも検証する。refusal、未完了応答、無効な JSON、タイムアウト、認証・レート制限エラーは区別して記録し、必要な提案を得られない場合は判定不能。秘密情報や本文と関係のない応答内容はログに出さない。記録するのはモデル・応答識別子・応答の分類・利用量の計測値。接続先でのデータの扱いはサービスの契約に従う。指定モデルの接続・最小応答形式と利用量は先行検証済み。実画面での成功率は未検証。[Responses API](https://platform.openai.com/docs/api-reference/responses/create) · [モデル一覧](https://platform.openai.com/docs/models)
 
 ### 実行期限と停止処理
 

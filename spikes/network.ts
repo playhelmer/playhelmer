@@ -14,7 +14,7 @@ function record(event: string) {
 let hits = 0
 const sink = createServer((_, res) => { hits++; res.end('probe') })
 const outside = 'http://127.0.0.1:18766/'
-const app = await clinic()
+let app: Awaited<ReturnType<typeof clinic>> | undefined
 try {
   sink.listen(18766, '127.0.0.1')
   await once(sink, 'listening')
@@ -48,20 +48,18 @@ try {
         !/^\/(owners\/new|owners|resources\/.*|webjars\/.*|favicon.ico|probe)$/.test(url.pathname)) {
         return route.abort()
       }
-      const response = url.pathname === '/probe' ? null :
-        await route.fetch({ maxRedirects: 0, maxRetries: 0, timeout: 10000 })
-      const location = response ? response.headers().location : outside
-      if (post) record('response ' + response?.status() + (location?.includes(';') ? ' path-parameter' : ''))
+      const response = await route.fetch({ maxRedirects: 0, maxRetries: 0, timeout: 10000 })
+      const location = response.headers().location
+      if (post) record('response ' + response.status() + (location?.includes(';') ? ' path-parameter' : ''))
       if (location) {
         const next = new URL(location, req.url())
         if (next.origin !== origin || next.search || next.hash || next.username || next.password || !/^\/owners\/\d+$/.test(next.pathname) ||
-          response?.status() !== 302) {
+          response.status() !== 302) {
           if (post) record('uncertain: rejected Location')
           redirects++
           return route.abort()
         }
       }
-      if (!response) return route.abort()
       if (post) {
         assert.ok(location)
         detail = new URL(location, origin).href
@@ -71,15 +69,30 @@ try {
       }
       await route.fulfill({ response })
     })
+    // Petclinic の起動前に同じ許可ポートから実際の 302 を返す。
+    const redirector = createServer((_, res) => {
+      res.writeHead(302, { Location: outside + 'owners/123', Connection: 'close' })
+      res.end()
+    })
+    redirector.listen(18765, '127.0.0.1')
+    await once(redirector, 'listening')
+    try {
+      await assert.rejects(page.goto(origin + '/probe'), /net::ERR_FAILED/)
+      assert.equal(redirects, 1)
+      assert.equal(blocked, 0)
+      assert.equal(hits, 0)
+      record('cross-origin 302 blocked')
+    } finally {
+      await new Promise<void>(resolve => redirector.close(() => resolve()))
+    }
+    app = await clinic()
     await page.goto(origin + '/owners/new')
     await page.evaluate(async () => {
       await navigator.serviceWorker.register('/sw.js')?.catch(() => {})
     })
     assert.equal(workers, 0)
     assert.equal(context.serviceWorkers().length, 0)
-    for (const url of [outside, origin + '/probe']) {
-      await page.evaluate(url => fetch(url).catch(() => null), url)
-    }
+    await page.evaluate(url => fetch(url).catch(() => null), outside)
     assert.equal(blocked, 1)
     assert.equal(redirects, 1)
     for (const [key, value] of Object.entries(owner)) await page.locator('#' + key).fill(value)
@@ -114,9 +127,10 @@ try {
     assert.ok(allowed?.ok())
     const reachable = await page.goto(outside, { timeout: 3000 }).then(r => r?.ok(), () => false)
     console.log({ reachable, hits, posts, blocked, redirects, workers, journal })
+    assert.equal(reachable, false)
     assert.equal(hits, 0, 'environment isolation missing')
   } finally { await browser.close() }
 } finally {
   sink.close()
-  await app.stop()
+  await app?.stop()
 }
