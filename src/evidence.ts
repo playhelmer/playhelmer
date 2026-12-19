@@ -16,6 +16,10 @@ export type EvidenceResult<T> = { ok: true; value: T } | { ok: false; error: Evi
 
 const eventFile = /^\d{12}\.json$/
 
+function eventFilename(sequence: number): string {
+  return String(sequence).padStart(12, '0') + '.json'
+}
+
 function failure(kind: EvidenceError['kind'], message: string): EvidenceResult<never> {
   return { ok: false, error: { kind, message } }
 }
@@ -78,7 +82,7 @@ export class RunRecord {
   }
 
   async #append(serialized: string): Promise<EvidenceResult<EvidenceRef>> {
-    const file = String(this.#next).padStart(12, '0') + '.json'
+    const file = eventFilename(this.#next)
     const temporary = join(this.#directory, '.' + randomUUID())
     try {
       const handle = await open(temporary, 'wx', 0o600)
@@ -106,7 +110,10 @@ export class RunRecord {
     try {
       const files = (await readdir(directory)).filter(file => eventFile.test(file)).sort()
       const events: RunEvent[] = []
-      for (const file of files) {
+      for (const [index, file] of files.entries()) {
+        if (file !== eventFilename(index + 1)) {
+          return failure('read', 'Missing run event in sequence')
+        }
         const event: RunEvent = JSON.parse(await readFile(join(directory, file), 'utf8'))
         if (!event || typeof event.kind !== 'string' || event.kind.trim() === '') {
           return failure('read', 'Invalid stored event')

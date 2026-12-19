@@ -89,3 +89,19 @@ test('keeps the stop reason when an abnormal result has no attachment', async t 
     { kind: 'stopped', data: { reason: 'navigation-failed' } }, missing, final,
   ])
 })
+
+test('rejects a gap in published event numbers', async t => {
+  const path = await root(t)
+  for (const missing of [1, 2]) {
+    const runId = 'gap-' + missing
+    const record = value(await RunRecord.create(path, runId))
+    const refs = []
+    for (const kind of ['attempt-started', 'dispatching', 'stopped']) {
+      refs.push(value(await record.append({ kind })))
+    }
+    await rm(join(path, 'runs', runId, refs[missing - 1]!.file))
+    assert.deepEqual(await RunRecord.read(path, runId), {
+      ok: false, error: { kind: 'read', message: 'Missing run event in sequence' },
+    })
+  }
+})
