@@ -270,3 +270,70 @@ test('retains verified expectations when a later expectation in the same step is
     { id: 'receipt-title', evidence: [evidence('title')] },
   ])
 })
+
+test('finishing without any calls is inconclusive even when target coverage is complete', async () => {
+  const run = new RunExecution('library-run', target({ checkCoverage: () => ({ status: 'complete' }) }))
+  const result = await run.finish()
+  assert.equal(result.verdict, 'inconclusive')
+  assert.deepEqual(result.progress.calls, [])
+  assert.equal(result.progress.stop?.code, 'no-calls')
+  assert.match(result.progress.stop?.reason ?? '', /no calls/i)
+  assert.deepEqual(result.coverage, { status: 'complete' })
+})
+
+test('changes to a returned contract do not affect the accepted contract or execution', async () => {
+  const library = target()
+  const returned = contract({ id: 1, kind: 'assert', text: 'Check the receipt.' })
+  const run = new RunExecution('library-run', target({
+    prepareCall: () => ({ ok: true, value: returned }),
+    nextOperation(step, progress) {
+      Object.assign(returned.instructions[0]!.span, { end: 0 })
+      Object.assign(returned.steps[0]!, { id: 'changed-step', expectations: ['invented'] })
+      return library.nextOperation(step, progress)
+    },
+  }))
+
+  await run.assert('Check the receipt.')
+  const result = await run.finish()
+  assert.equal(returned.steps[0]?.id, 'changed-step')
+  assert.equal(result.verdict, 'passed')
+  assert.deepEqual(result.progress.calls[0]?.contract, contract({
+    id: 1, kind: 'assert', text: 'Check the receipt.',
+  }))
+})
+
+test('changes to progress passed to the target do not affect nested run state', async () => {
+  const library = target()
+  const run = new RunExecution('library-run', target({
+    prepareCall(call, progress) {
+      if (call.id === 2) {
+        Object.assign(progress.calls[0]!.source, { text: 'Changed by target' })
+      }
+      return library.prepareCall(call, progress)
+    },
+    nextOperation(step, progress) {
+      const next = library.nextOperation(step, progress)
+      Object.assign(step, { startedAt: -1 })
+      const current = progress.calls.at(-1)!
+      Object.assign(current, { state: 'completed', steps: [] })
+      Object.assign(current.contract!.steps[0]!, { expectations: ['invented'] })
+      return next
+    },
+    checkCoverage(progress) {
+      const coverage = library.checkCoverage(progress)
+      Object.assign(progress.calls[1]!.steps[0]!.expectations[0]!.evidence[0]!, { id: 'changed-evidence' })
+      return coverage
+    },
+  }))
+
+  await run.act(source)
+  await run.assert('Check the receipt.')
+  const result = await run.finish()
+  assert.equal(result.verdict, 'passed')
+  assert.equal(result.progress.calls[0]?.source.text, source.replace('\r\n', '\n'))
+  const reserve = result.progress.calls[0]?.steps[0]
+  assert.ok(reserve?.startedAt !== undefined && reserve.startedAt >= 0)
+  assert.deepEqual(reserve.operations.map(operation => operation.operation.id), ['lookup', 'confirm'])
+  assert.deepEqual(result.progress.calls[1]?.contract?.steps[0]?.expectations, ['receipt-title', 'pickup-window'])
+  assert.deepEqual(result.progress.calls[1]?.steps[0]?.expectations[0]?.evidence, [evidence('inspect')])
+})

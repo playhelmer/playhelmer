@@ -230,6 +230,9 @@ export class RunExecution {
   }
 
   #finalResult(): RunResult {
+    if (this.#calls.length === 0) {
+      this.#recordStop({ code: 'no-calls', reason: 'No calls were executed' })
+    }
     let coverage: CoverageResult | undefined
     try {
       coverage = structuredClone(this.#target.checkCoverage(this.progress))
