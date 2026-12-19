@@ -172,6 +172,22 @@ test('validates the representative scenario and requires all evidenced steps', (
   assert.equal(checkCoverage(progress([first!, second!, incomplete])).status, 'incomplete')
 })
 
+test('requires each call’s progress to match its own contract even when overall order is unchanged', () => {
+  const calls: CallProgress[] = []
+  calls.push(completed(source(1, 'act', reg), draftReg, calls))
+  calls.push(completed(source(2, 'act', search), draftSearch, calls))
+  calls.push(completed(source(3, 'assert', verify), draftVerify, calls))
+  assert.equal(checkCoverage(progress(calls)).status, 'complete')
+
+  const moved = structuredClone(calls)
+  const first = moved[0]!
+  const second = moved[1]!
+  Object.assign(first, {steps: first.steps.slice(0, -1)})
+  Object.assign(second, {steps: [calls[0]!.steps.at(-1)!, ...second.steps]})
+  assert.deepEqual(moved.flatMap(call => call.steps.map(step => step.id)), calls.flatMap(call => call.steps.map(step => step.id)))
+  assert.equal(checkCoverage(progress(moved)).status, 'incomplete')
+})
+
 test('rejects missing, modified or invented source and unsupported conditions', () => {
   const s = source(1, 'act', reg)
   for (const d of [

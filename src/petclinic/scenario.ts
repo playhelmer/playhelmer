@@ -173,6 +173,9 @@ export function checkCoverage(progress: RunProgress): CoverageResult {
       gaps.push({requirementId: 'contract', reason: 'Validated source contract is missing', callId: call.source.id})
       continue
     }
+    if (!isDeepStrictEqual(contract.steps.map(step => step.id), call.steps.map(step => step.id))) {
+      gaps.push({requirementId: 'sequence', reason: 'Call progress does not match its contract', callId: call.source.id})
+    }
     const draft: IntentDraft = {unsupported: [], inputs: contract.inputs ?? [], instructions: contract.instructions.map(item => ({
       predicate: item.stepIds.length === 2 && item.stepIds[0] === 'absence' && item.stepIds[1] === 'register'
         ? 'register' : item.stepIds.length === 1 ? item.stepIds[0]! : '', quote: item.quote, span: item.span, inputRefs: item.inputRefs ?? [],
