@@ -94,3 +94,23 @@ npm test -- esm
 ```
 
 1.1 の標準設定で Node.js 24.22.3 から外部 import のない固定ソースを data URL で動的に読み込んだ。page、expect、操作別の timeout を渡し、姓の入力と照合が成功。対象を取り除いた同じ操作で 100 ms の Timeout を検出した。呼び出しから例外までの実測は初回約 116 ms、再実行約 106 ms。任意の生成コードの安全性やキャッシュ検証はこの実験の対象外。
+
+## 外部レビューと後続実装への申し送り
+
+利用者による外部レビューで、コミット `b02406d` の検証コードと検証記録が承認された。通常のフォーム送信と期限切れ後の確認は、[タスク 2.3 と 4.1](../.kiro/specs/manual-testing-mvp/tasks.md) の完了条件で追う。
+
+Cookie 限定セッション追跡は検証で使った起動条件。正式採用する場合は、セッション識別子付き Location が詳細パスの検査に失敗する観測と、設定変更の影響を設計判断に記録する。導入例と独立エクスポートの起動手順・設定に `--server.servlet.session.tracking-modes=cookie` を反映し、両方で再起動後の登録・詳細遷移を再現する。
+
+ネットワーク隔離の保証は、1.4 の Linux 名前空間内でルール設定が成功し、権限を落として起動したプロセスの IP 通信に限る。新規 IPv4 接続は指定のループバック TCP ポートに限定し、確立済み通信の応答を許可する。IPv6 の出力は破棄する。ホストや別名前空間、同じ許可ポートでの URL・操作単位の制御はこの隔離の保証範囲外。URL とリダイレクトは Playwright 側のガードが担当する。
+
+### 検証証跡
+
+上記の再現手順と表は公開用に整理した記録。参照できたローカルログから、環境パス、応答識別子、完全な run ID、時刻、認証情報を掲載せずに最終結果を抜粋した。
+
+| 検証 | ログからの抜粋 |
+|---|---|
+| Petclinic | `BUILD SUCCESS`、`1 absent`、`found /owners/11`、`2 absent`、`pass 1` |
+| 固定 Chromium | `2 passed (2.6s)`、操作期限切れまで約 106 ms |
+| reporter | `passed`、`failed`、`skipped`、`timedOut` の順で通知後に `onEnd` |
+| 通信隔離 | `cross-origin 302 blocked`、`dispatching`、`unforwarded`、`response 302`、`settled`、`reachable: false`、`hits: 0`、`posts: 1` |
+| モデル | 両形式で `completed`、期限試験で `timeout`。利用量は 1.5 の表に掲載 |
