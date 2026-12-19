@@ -17,6 +17,6 @@ Playwright Test を拡張し、既存の API、fixture、設定、レポート�
 
 生成コードとブラウザーの内容は信頼せず、実行と外部通信を制限する。移植性は PlayHelmer と AI アクセスを除いたクリーンな環境で、必要な設定を含むエクスポート結果を標準 Playwright で実行して確かめる。
 
-## 未確定事項
+## MVP の技術選定
 
-実装言語、ランタイム、対応バージョン、公開 API、AI 接続方式は未決定。[README.md](../../README.md) の TypeScript 例は利用イメージに限る。キャッシュの粒度・有効性判定、状態復元・隔離、再試行の許可条件、具体的な安全対策は要件・設計で詰める。
+Node.js 24、strict モードの TypeScript、Playwright Test と対応する Chromium を使用する。固定版と検証範囲は [技術設計](../specs/manual-testing-mvp/design.md)、[ロックファイル](../../package-lock.json)、[先行検証記録](../../spikes/README.md) を参照する。公開 API の方針は承認済みの要件と設計に従う。[README.md](../../README.md) の TypeScript 例は利用イメージに限る。
