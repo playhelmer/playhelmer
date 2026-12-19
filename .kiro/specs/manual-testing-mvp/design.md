@@ -67,6 +67,10 @@ test('オーナー登録後に姓で検索する', async ({ agent }) => {
 ```mermaid
 flowchart LR
     Runner[既存 Playwright Test] --> Example[Petclinic の導入例]
+    Example --> Reporter[replay-reporter]
+    Runner -->|最終試行結果と実行終了| Reporter
+    Reporter --> Evidence
+    Reporter --> Assets
     Example --> Entry[Playwright 統合]
     Example --> Target[Petclinic の対象実装]
     Example --> Provider[OpenAI 接続例]
@@ -119,7 +123,7 @@ flowchart LR
 | `examples/petclinic/setup.md` | Petclinic の版・起動・停止・隔離・再初期化、および実モデルを明示的に有効にする手順。 |
 | `package.json` · `package-lock.json` · `tsconfig.json` | ランタイム・公開入口・ツールのバージョンと型検査設定。 |
 
-既存の製品コードや設定を変更する計画はない。導入先への変更は対象 spec と専用 fixture または同等の既存 fixture の設定追加で完結する。
+既存の製品コードや設定を変更する計画はない。導入先は対象 spec と専用 fixture または同等の既存 fixture を追加し、Playwright 設定の reporter 一覧に replay-reporter を既存の reporter と併記する。導入例は agent fixture と reporter に同じ成果物ルートを設定する。
 
 ## システムフロー
 
@@ -239,6 +243,7 @@ MVP は姓の前方一致検索で単一結果が詳細に直行する Petclinic
 | コンポーネント | 主な責務 | 契約 | 主要依存 |
 | --- | --- | --- | --- |
 | Playwright 統合 | 利用者の spec から実行し標準レポートに載せる | サービス | Playwright Test（P0）、シナリオ実行（P0） |
+| replay-reporter | 試行結果と run ID を照合し公開条件を満たした版を公開する | Playwright reporter | Playwright Test、実行記録、再演資産（P0） |
 | シナリオ契約 | 本文の解釈案、比較値・工程、観測条件の検証 | サービス | シナリオ本文と解釈案（P0） |
 | シナリオ実行 | 工程と止まった実行を管理して判定する | サービス・状態 | ブラウザー操作境界、実行記録、再演資産（P0）、モデル接続（AI 経路の P0） |
 | ブラウザー操作境界 | 対象を限定した操作、進行中の操作の収束、登録の確認 | サービス・状態 | Playwright（P0）、Petclinic（P0）、実行記録（P0） |
