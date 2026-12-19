@@ -1,0 +1,279 @@
+import type {
+  CallProgress, CallSource, CoverageResult, EvidenceRef, ExecutionTarget, Mismatch, Operation, OperationAttempt,
+  OperationLocation, OperationOutcome, OperationProgress, RunContract, RunProgress, RunResult,
+  RunStop, SourceSpan, Step, StepProgress, Stop, Verification,
+} from './domain.ts'
+
+type Mutable<T> = { -readonly [Key in keyof T]: T[Key] }
+type OperationEntry = Mutable<OperationProgress>
+type StepEntry = Omit<Mutable<StepProgress>, 'operations' | 'postconditions' | 'expectations'> & {
+  operations: OperationEntry[]
+  postconditions: Verification[]
+  expectations: Verification[]
+}
+type CallEntry = Omit<Mutable<CallProgress>, 'steps'> & { steps: StepEntry[] }
+
+export class RunExecutionError extends Error {}
+
+export class RunExecution {
+  readonly #runId: string
+  readonly #target: ExecutionTarget
+  readonly #calls: CallEntry[] = []
+  #attemptId = 0
+  #active?: Promise<void>
+  #stop?: RunStop
+  #mismatch?: Mismatch
+  #result?: Promise<RunResult>
+
+  constructor(runId: string, target: ExecutionTarget) {
+    if (!runId.trim()) throw new RunExecutionError('Run ID is empty')
+    this.#runId = runId
+    this.#target = target
+  }
+
+  get progress(): RunProgress {
+    return structuredClone({
+      runId: this.#runId, calls: this.#calls, stop: this.#stop, mismatch: this.#mismatch,
+    })
+  }
+
+  act(text: string): Promise<void> {
+    return this.#call('act', text)
+  }
+
+  assert(text: string): Promise<void> {
+    return this.#call('assert', text)
+  }
+
+  async #call(kind: CallSource['kind'], text: string): Promise<void> {
+    this.#ensureOpen()
+    if (this.#result) throw new RunExecutionError('The run has finished')
+    if (this.#active) {
+      this.#recordStop({ code: 'concurrent-call', reason: 'Calls must be awaited in order' })
+      this.#ensureOpen()
+    }
+
+    const source = { id: this.#calls.length + 1, kind, text: text.replace(/\r\n?/g, '\n') }
+    const call: CallEntry = { source, state: 'active', steps: [] }
+    this.#calls.push(call)
+
+    // Reserve the slot before invoking any target code, including synchronous callbacks.
+    const pending = Promise.resolve().then(() => this.#executeCall(call))
+    this.#active = pending
+    try {
+      await pending
+    } finally {
+      this.#active = undefined
+    }
+  }
+
+  #ensureOpen(): void {
+    const terminal = this.#mismatch ?? this.#stop
+    if (terminal) throw new RunExecutionError(terminal.reason)
+  }
+
+  #recordStop(stop: Stop, location?: OperationLocation): void {
+    this.#stop ??= { ...stop, location: location ?? this.#activeLocation() }
+  }
+
+  #activeLocation(): OperationLocation | undefined {
+    const call = this.#calls.at(-1)
+    if (call?.state !== 'active') return undefined
+    const step = call.steps.find(candidate => candidate.state === 'active')
+    if (!step) return { callId: call.source.id }
+    const operation = step.operations.at(-1)
+    if (operation?.state !== 'started') return { callId: call.source.id, stepId: step.id }
+    return {
+      callId: call.source.id, stepId: step.id, operationId: operation.operation.id, attemptId: operation.attemptId,
+    }
+  }
+
+  #fail(stop: Stop, location: OperationLocation): never {
+    this.#recordStop(stop, location)
+    throw new RunExecutionError(stop.reason)
+  }
+
+  async #executeCall(call: CallEntry): Promise<void> {
+    const { source } = call
+    let location: OperationLocation = { callId: source.id }
+    try {
+      this.#ensureOpen()
+      if (!source.text.trim()) {
+        this.#fail({ code: 'invalid-contract', reason: 'Instruction text is empty' }, location)
+      }
+      const prepared = await this.#target.prepareCall({ ...source }, this.progress)
+      this.#ensureOpen()
+      if (!prepared.ok) this.#fail(prepared.error, location)
+
+      const contract = structuredClone(prepared.value)
+      if (!validContract(source, contract, this.#calls)) {
+        this.#fail({ code: 'invalid-contract', reason: 'Instructions do not match the call or its steps' }, location)
+      }
+      call.contract = contract
+      call.steps = contract.steps.map(({ id }) => ({
+        id, state: 'pending', operations: [], postconditions: [], expectations: [],
+      }))
+
+      for (const [index, step] of call.steps.entries()) {
+        location = { callId: source.id, stepId: step.id }
+        await this.#executeStep(source, contract.steps[index]!, step)
+      }
+      this.#ensureOpen()
+      call.state = 'completed'
+    } catch (error) {
+      call.state = 'stopped'
+      const activeStep = call.steps.find(step => step.state === 'active')
+      if (activeStep) activeStep.state = 'stopped'
+      if (!this.#mismatch) {
+        this.#recordStop({ code: 'target-error', reason: 'The target could not complete the call' }, location)
+      }
+      if (error instanceof RunExecutionError) throw error
+      throw new RunExecutionError(this.#mismatch?.reason ?? this.#stop?.reason)
+    }
+  }
+
+  async #executeStep(source: CallSource, planned: Step, step: StepEntry): Promise<void> {
+    const location = { callId: source.id, stepId: step.id }
+    step.state = 'active'
+    step.startedAt = performance.now()
+    while (true) {
+      this.#ensureOpen()
+      const next = await this.#target.nextOperation(structuredClone(step), this.progress)
+      this.#ensureOpen()
+      if (!next.ok) this.#fail(next.error, location)
+      if (!next.value) break
+
+      const operation = structuredClone(next.value)
+      if (!operation.id.trim() || step.operations.some(entry => entry.operation.id === operation.id)
+        || (operation.effect !== 'read' && (operation.effect !== 'write' || source.kind === 'assert'))) {
+        this.#fail({ code: 'invalid-operation', reason: 'Operation is repeated or not permitted for this call' }, location)
+      }
+      if (!this.#validEvidence(operation.observation ?? [])) {
+        this.#fail({ code: 'invalid-evidence', reason: 'Observation evidence does not belong to this run' }, location)
+      }
+      const attempt: OperationAttempt = {
+        ...location, operationId: operation.id, attemptId: ++this.#attemptId,
+      }
+      const entry: OperationEntry = {
+        operation, attemptId: attempt.attemptId, startedAt: performance.now(), state: 'started', evidence: [],
+      }
+      step.operations.push(entry)
+      const outcome = await this.#executeOperation(operation, attempt)
+      this.#recordOutcome(outcome, attempt, planned, step, entry)
+    }
+
+    if (!step.operations.some(operation => operation.state === 'confirmed')
+      || !planned.postconditions.every(id => step.postconditions.some(item => item.id === id))
+      || !planned.expectations.every(id => step.expectations.some(item => item.id === id))) {
+      this.#fail({ code: 'incomplete-step', reason: 'Required step evidence is incomplete' }, location)
+    }
+    step.state = 'verified'
+  }
+
+  async #executeOperation(operation: Operation, attempt: OperationAttempt): Promise<OperationOutcome> {
+    try {
+      return structuredClone(await this.#target.execute(structuredClone(operation), { ...attempt }))
+    } catch {
+      return {
+        state: operation.effect === 'write' ? 'uncertain' : 'stopped',
+        stop: { code: 'target-error', reason: 'The target could not report the operation outcome' },
+      }
+    }
+  }
+
+  #recordOutcome(
+    outcome: OperationOutcome, attempt: OperationAttempt, planned: Step, step: StepEntry, entry: OperationEntry,
+  ): void {
+    const evidence = outcome.evidence ?? []
+    const accepted = this.#validEvidence(evidence)
+    entry.evidence = accepted ? evidence : []
+    if ('stop' in outcome) {
+      entry.state = outcome.state
+      entry.stop = accepted ? outcome.stop : { code: 'invalid-evidence', reason: 'Stop evidence does not belong to this run' }
+      this.#fail(entry.stop, attempt)
+    }
+
+    if (!accepted || evidence.length === 0
+      || (outcome.state === 'mismatch' && !planned.expectations.includes(outcome.expectationId))
+      || (outcome.state === 'confirmed' && (
+        outcome.postconditions?.some(id => !planned.postconditions.includes(id))
+        || outcome.expectations?.some(id => !planned.expectations.includes(id))))) {
+      entry.state = entry.operation.effect === 'write' ? 'uncertain' : 'stopped'
+      entry.stop = { code: 'invalid-evidence', reason: 'The operation outcome lacks valid evidence for this step' }
+      this.#fail(entry.stop, attempt)
+    }
+
+    if (outcome.state === 'mismatch') {
+      entry.state = 'stopped'
+      this.#mismatch ??= { location: attempt, expectationId: outcome.expectationId, reason: outcome.reason, evidence }
+      throw new RunExecutionError(outcome.reason)
+    }
+    entry.state = 'confirmed'
+    for (const id of outcome.postconditions ?? []) step.postconditions.push({ id, evidence })
+    for (const id of outcome.expectations ?? []) step.expectations.push({ id, evidence })
+  }
+
+  #validEvidence(refs: readonly EvidenceRef[]): boolean {
+    return refs.every(ref => ref.runId === this.#runId && ref.id.trim().length > 0)
+  }
+
+  async finish(): Promise<RunResult> {
+    if (!this.#result) {
+      if (this.#active && !this.#mismatch) {
+        this.#recordStop({ code: 'interrupted', reason: 'The run ended during an active call' })
+      }
+      // An already-started operation can still return a confirmed mismatch while it settles.
+      const settled = this.#active?.catch(() => undefined) ?? Promise.resolve()
+      this.#result = settled.then(() => this.#finalResult())
+    }
+    return structuredClone(await this.#result)
+  }
+
+  #finalResult(): RunResult {
+    let coverage: CoverageResult | undefined
+    try {
+      coverage = structuredClone(this.#target.checkCoverage(this.progress))
+    } catch {
+      this.#recordStop({ code: 'coverage-error', reason: 'The target could not determine coverage' })
+    }
+    const result = { progress: this.progress, coverage }
+    if (this.#mismatch) return { ...result, verdict: 'failed' }
+    const complete = !this.#stop && coverage?.status === 'complete'
+      && this.#calls.every(call => call.state === 'completed')
+    return { ...result, verdict: complete ? 'passed' : 'inconclusive' }
+  }
+}
+
+function matchesSource(text: string, { start, end }: SourceSpan, quote: string): boolean {
+  return Number.isInteger(start) && Number.isInteger(end) && start >= 0 && end > start
+    && end <= text.length && !!quote.trim() && text.slice(start, end) === quote
+}
+
+function validContract(source: CallSource, contract: RunContract, calls: readonly CallProgress[]): boolean {
+  const steps = new Set(contract.steps.map(step => step.id))
+  if (steps.size === 0 || steps.size !== contract.steps.length || [...steps].some(id => !id.trim())) return false
+  if (source.kind === 'act' && contract.steps.some(step => step.expectations.length > 0)) return false
+  if (source.kind === 'assert' && !contract.steps.some(step => step.expectations.length > 0)) return false
+
+  const inputs = new Set<string>()
+  for (const input of contract.inputs ?? []) {
+    if (!input.id.trim() || inputs.has(input.id) || !matchesSource(source.text, input.span, input.quote)) return false
+    inputs.add(input.id)
+  }
+
+  const covered = new Set<Step['id']>()
+  for (const instruction of contract.instructions) {
+    if (!matchesSource(source.text, instruction.span, instruction.quote)
+      || (source.kind === 'assert' ? instruction.kind !== 'expectation' : instruction.kind === 'expectation')
+      || !instruction.stepIds.length || instruction.stepIds.some(id => !steps.has(id))) return false
+    for (const reference of instruction.inputRefs ?? []) {
+      if (reference.callId === source.id && inputs.has(reference.inputId)) continue
+      const prior = calls[reference.callId - 1]
+      if (prior?.state !== 'completed' || !prior.contract?.inputs?.some(input => input.id === reference.inputId)) {
+        return false
+      }
+    }
+    for (const id of instruction.stepIds) covered.add(id)
+  }
+  return covered.size === steps.size
+}
