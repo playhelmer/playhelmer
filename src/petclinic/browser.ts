@@ -5,7 +5,8 @@ import type { RunRecord } from '../evidence.ts'
 export type OwnerInput = Readonly<{firstName: string; lastName: string; address: string; city: string; telephone: string}>
 type Field = keyof OwnerInput
 type Detail = 'name' | 'address' | 'city' | 'telephone'
-type Candidate = Readonly<{id: string; role: 'link' | 'button' | 'textbox' | 'row'; name: string; field?: Field}>
+type Candidate = Readonly<{id: string; role: 'link' | 'button' | 'textbox' | 'row'; name: string; field?: Field; hrefPath?: string; formMethod?: 'GET' | 'POST'}>
+type ProposalDenialCode = 'missing-instruction' | 'missing-step-plan' | 'evidence-mismatch' | 'stale-observation' | 'unsupported-context' | 'action-kind-not-allowed' | 'candidate-not-visible' | 'comparison-not-authorized' | 'fill-not-authorized' | 'navigation-not-allowed' | 'button-not-authorized' | 'search-not-confirmed' | 'authorization-denied'
 type Observation = Readonly<{id: string; url: string; navigation: number; candidates: readonly Candidate[]; evidence: EvidenceRef}>
 export type BrowserProposal = Readonly<
   | {action: 'click'; candidateId: string; observationId: string}
@@ -213,7 +214,22 @@ export class PetclinicBrowser {
     const add = async (role: Candidate['role'], locator: Locator, name: string, field?: Field) => {
       if (!(await locator.isVisible().catch(() => false))) return
       const id = String(candidates.length + 1)
-      const candidate = {id, role, name: normal(name), ...(field ? {field} : {})}
+      let hrefPath: string | undefined
+      let formMethod: 'GET' | 'POST' | undefined
+      if (role === 'link') {
+        const href = await locator.getAttribute('href')
+        try {
+          const url = href ? new URL(href, this.#page.url()) : undefined
+          if (url && url.origin === this.#origin && !url.username && !url.password) hrefPath = url.pathname
+        } catch { /* Invalid links are omitted from model choices; execution guard also rejects them. */ }
+      } else if (role === 'button') {
+        const form = locator.locator('xpath=ancestor::form[1]')
+        if (await form.count() === 1) {
+          const method = ((await form.getAttribute('method')) ?? 'GET').toUpperCase()
+          if (method === 'GET' || method === 'POST') formMethod = method
+        }
+      }
+      const candidate = {id, role, name: normal(name), ...(field ? {field} : {}), ...(hrefPath ? {hrefPath} : {}), ...(formMethod ? {formMethod} : {})}
       candidates.push(candidate)
       this.#located.set(id, {candidate, locator})
     }
@@ -264,6 +280,13 @@ export class PetclinicBrowser {
       let allowed = !!instruction && !!plan && !!evidenceMatches && observation.id === proposal.observationId
         && observation.url === this.#page.url() && observation.navigation === this.#navigation && !this.#unsupported && this.#context.pages().length === 1 && this.#context.serviceWorkers().length === 0
         && (assert ? proposal.action === 'compare' || proposal.action === 'verify-search' : proposal.action === 'fill' || proposal.action === 'click')
+      let denialCode: ProposalDenialCode | undefined
+      if (!instruction) denialCode = 'missing-instruction'
+      else if (!plan) denialCode = 'missing-step-plan'
+      else if (!evidenceMatches) denialCode = 'evidence-mismatch'
+      else if (!observation || observation.id !== proposal.observationId || observation.url !== this.#page.url() || observation.navigation !== this.#navigation) denialCode = 'stale-observation'
+      else if (this.#unsupported || this.#context.pages().length !== 1 || this.#context.serviceWorkers().length !== 0) denialCode = 'unsupported-context'
+      else if (assert ? proposal.action !== 'compare' && proposal.action !== 'verify-search' : proposal.action !== 'fill' && proposal.action !== 'click') denialCode = 'action-kind-not-allowed'
       let submission = false
       let search = false
       const inputMatches = (field: Field) => !!instruction?.inputRefs?.some(ref => {
@@ -275,8 +298,10 @@ export class PetclinicBrowser {
       if (allowed && proposal.action === 'verify-search') {
         allowed = !!plan?.expectations.includes('single-result') && !!this.#registeredUrl
           && this.#search?.detail === this.#registeredUrl && this.#page.url() === this.#registeredUrl
+        if (!allowed) denialCode = 'search-not-confirmed'
       } else if (allowed) {
         allowed = !!located && await located.locator.isVisible()
+        if (!allowed) denialCode = 'candidate-not-visible'
         if (allowed && located) {
           const {candidate, locator} = located
           if (proposal.action === 'compare') {
@@ -285,6 +310,7 @@ export class PetclinicBrowser {
               && candidate.role === 'row' && !!this.#registeredUrl && this.#search?.detail === this.#registeredUrl
               && this.#page.url() === this.#registeredUrl
               && normal(await locator.getByRole('rowheader').innerText({timeout: 1000})) === detailLabels[proposal.field]
+            if (!allowed) denialCode = 'comparison-not-authorized'
           } else if (proposal.action === 'fill') {
             const searchField = (attempt.stepId === 'absence' || attempt.stepId === 'search') && proposal.field === 'lastName'
             const currentLabel = locator.locator('xpath=ancestor::*[.//label][1]').locator('label')
@@ -294,6 +320,7 @@ export class PetclinicBrowser {
               && ((this.#page.url() === this.#origin + '/owners/find' && searchField
                 && (attempt.stepId === 'absence' || inputMatches('lastName')))
                 || (this.#page.url() === this.#origin + '/owners/new' && attempt.stepId === 'register' && inputMatches(proposal.field)))
+            if (!allowed) denialCode = 'fill-not-authorized'
           } else if (proposal.action === 'click') {
             allowed = normal(await locator.innerText({timeout: 1000})) === candidate.name
             if (allowed && candidate.role === 'link') {
@@ -302,6 +329,7 @@ export class PetclinicBrowser {
               const url = href ? new URL(href, this.#page.url()).href : undefined
               const paths = attempt.stepId === 'register' || attempt.stepId === 'open-form' ? ['/', '/owners/find', '/owners/new'] : ['/', '/owners/find']
               allowed = !!url && (!target || target === '_self') && paths.some(path => this.#origin + path === url)
+              if (!allowed) denialCode = 'navigation-not-allowed'
             } else if (allowed && candidate.role === 'button') {
               const form = locator.locator('xpath=ancestor::form[1]')
               if (await form.count() === 1) {
@@ -324,15 +352,19 @@ export class PetclinicBrowser {
                 }
               }
               allowed = search || submission
+              if (!allowed) denialCode = 'button-not-authorized'
             } else {
               allowed = false
+              denialCode = 'action-kind-not-allowed'
             }
           }
         }
       }
+      if (!allowed && !denialCode) denialCode = 'authorization-denied'
       decision = await this.#event('proposal', {...attempt, observationId: proposal.observationId,
         observationEvidenceId: observation?.evidence.id ?? '', candidateId: located?.candidate.id ?? '', action: proposal.action,
-        quote: instruction?.quote ?? '', spanStart: instruction?.span.start ?? -1, spanEnd: instruction?.span.end ?? -1, allowed})
+        quote: instruction?.quote ?? '', spanStart: instruction?.span.start ?? -1, spanEnd: instruction?.span.end ?? -1, allowed,
+        ...(denialCode ? {denialCode} : {})})
       if (!instruction || !plan) return stop('invalid-contract', 'The operation has no active scenario instruction')
       if (this.#unsupported) return stop('unsupported-environment', 'Unsupported browser feature observed: ' + this.#unsupported)
       if (!allowed) return stop('invalid-operation', 'Proposal is not permitted by the current contract and observation')
