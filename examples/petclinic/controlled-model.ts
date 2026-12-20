@@ -9,7 +9,7 @@ export const details = '詳細の氏名、住所、市、電話番号が登録�
 type Choice = {role: 'link' | 'button' | 'textbox' | 'row'; name: string; field?: keyof typeof owner | 'name'}
 
 /** 制御可能な応答。経路は対象実装でなく試験側で選ぶ。 */
-export function controlledModel(alternate: boolean): PetclinicModel {
+export function controlledModel(alternate: boolean, onProposal: () => void = () => {}): PetclinicModel {
   const refs = Object.keys(owner).map(inputId => ({callId: 1, inputId}))
   const inputs = Object.entries(owner).map(([id, value]) => {
     const start = registration.indexOf(value)
@@ -40,6 +40,7 @@ export function controlledModel(alternate: boolean): PetclinicModel {
       return structuredClone(draft)
     },
     async propose(step, observation) {
+      onProposal()
       if (process.env.PLAYHELMER_FIXTURE_CASE === 'deadline') return new Promise(() => {})
       const choice = choices[step.id]?.[step.operations.length]
       if (!choice) return null

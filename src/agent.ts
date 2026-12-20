@@ -36,6 +36,12 @@ export class RunAgent {
   get progress() { return this.#execution.progress }
   get resultEvidence() { return this.#resultEvidence ? {...this.#resultEvidence} : undefined }
 
+  /** Checks the monotonic deadline synchronously before a target starts another model request. */
+  deadlineReached(): boolean {
+    if (!this.#expired && performance.now() >= this.#end) this.#expire()
+    return this.#expired
+  }
+
   async #append(event: RunEvent, reporting = false): Promise<EvidenceRef | undefined> {
     const remaining = Math.max(0, (reporting ? this.#finalizationEnd ?? this.#reportEnd : this.#end) - performance.now())
     if (!remaining) { this.#failedRecord = true; return }
@@ -52,8 +58,7 @@ export class RunAgent {
   }
 
   async #call(kind: 'act' | 'assert', text: string): Promise<void> {
-    if (this.#finished || this.#expired) throw new RunExecutionError('Run deadline reached')
-    if (performance.now() >= this.#end) { this.#expire(); throw new RunExecutionError('Run deadline reached') }
+    if (this.#finished || this.deadlineReached()) throw new RunExecutionError('Run deadline reached')
     if (this.#busy) {
       this.#expired = true
       try { this.#onDeadline() } catch { this.#failedRecord = true }
@@ -98,7 +103,7 @@ export class RunAgent {
 
   async finish(): Promise<RunResult> {
     if (!this.#finished) {
-      if (!this.#expired && performance.now() >= this.#end) this.#expire()
+      this.deadlineReached()
       this.#finished = this.#finish()
     }
     return structuredClone(await this.#finished)

@@ -7,7 +7,11 @@ import { RunRecord } from '../src/evidence.ts'
 const [root, mode] = process.argv.slice(2)
 if (!root || !mode) throw Error('Expected artifact root and failure case')
 const report = JSON.parse(await readFile(join(root, 'report.json'), 'utf8')) as {
-  suites: Array<{suites: Array<{specs: Array<{tests: Array<{results: Array<{status: string; attachments: Array<{name: string; body?: string}>}>}>}>}>}>
+  suites: Array<{suites: Array<{specs: Array<{tests: Array<{results: Array<{
+    status: string
+    attachments: Array<{name: string; body?: string}>
+    annotations: Array<{type: string; description?: string}>
+  }>}>}>}>}>
 }
 const results = report.suites.flatMap(suite => suite.suites.flatMap(child => child.specs.flatMap(spec => spec.tests.flatMap(test => test.results))))
 assert.equal(results.length, 1)
@@ -24,6 +28,10 @@ if (mode === 'environment') {
   if (result.coverage?.status === 'incomplete') assert.ok(result.coverage.gaps.some(gap => gap.requirementId === 'environment'))
 }
 if (mode === 'deadline') assert.equal(result.progress.stop?.code, 'deadline')
+if (mode === 'observe-delay') {
+  assert.equal(result.progress.stop?.code, 'deadline')
+  assert.equal(results[0]?.annotations.find(item => item.type === 'controlled-model-proposals')?.description, '0')
+}
 const runs = await readdir(join(root, 'runs'))
 if (mode === 'record-failure') {
   assert.equal(runs.length, 0)

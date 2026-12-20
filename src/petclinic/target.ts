@@ -13,8 +13,8 @@ export interface PetclinicModel {
 }
 
 /** 次の操作の選択をモデルに委ね、対象境界が提案を検証する。 */
-export async function createPetclinicTarget(page: Page, record: LogicalRunRecord, progress: () => RunProgress,
-  origin: string, input: OwnerInput, model: PetclinicModel) {
+export async function createPetclinicTarget(page: Page, record: Pick<LogicalRunRecord, 'runId' | 'append'>, progress: () => RunProgress,
+  origin: string, input: OwnerInput, model: PetclinicModel, deadlineReached: () => boolean) {
   const browser = await PetclinicBrowser.attach(page, origin, record, input, {serviceWorkers: 'block'})
   const pending = new Map<string, BrowserProposal>()
   let count = 0
@@ -32,7 +32,9 @@ export async function createPetclinicTarget(page: Page, record: LogicalRunRecord
           && planned.expectations.every(id => step.expectations.some(item => item.id === id))
           && step.operations.some(item => item.state === 'confirmed')) return {ok: true, value: null}
         if (++count > 40) return stop('Proposal budget exhausted')
+        if (deadlineReached()) return stop('Run deadline reached')
         const observation = await browser.observe()
+        if (deadlineReached()) return stop('Run deadline reached')
         const proposal = await model.propose(step, observation, current)
         if (!proposal) return {ok: true, value: null}
         const candidate = 'candidateId' in proposal ? observation.candidates.find(item => item.id === proposal.candidateId) : undefined

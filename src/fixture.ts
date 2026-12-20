@@ -10,7 +10,7 @@ export type AgentSetup = {
   artifactRoot: string
   durationMs?: number
   reportMs?: number
-  createTarget(page: Page, record: LogicalRunRecord, progress: () => RunProgress): Promise<{
+  createTarget(page: Page, record: LogicalRunRecord, progress: () => RunProgress, deadlineReached: () => boolean): Promise<{
     target: ExecutionTarget
     /** 呼び出し直後に新規操作と送信許可を閉じる。 */
     close(): Promise<void>
@@ -33,7 +33,7 @@ export const test = base.extend<Fixtures>({
     if (!opened.ok) throw Error('Could not open run record')
     const record = new LogicalRunRecord(opened.value, agentSetup.artifactRoot)
     let agent: RunAgent
-    const session = await agentSetup.createTarget(page, record, () => agent.progress)
+    const session = await agentSetup.createTarget(page, record, () => agent.progress, () => agent.deadlineReached())
     const target: ExecutionTarget = {
       prepareCall: (source, progress) => session.target.prepareCall(source, progress),
       nextOperation: (step, progress) => session.target.nextOperation(step, progress),
