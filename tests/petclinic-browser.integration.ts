@@ -1,0 +1,178 @@
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { chromium } from '@playwright/test'
+import { clinic, origin, owner } from '../spikes/clinic.ts'
+import { RunRecord } from '../src/evidence.ts'
+import { RunExecution } from '../src/execution.ts'
+import { PetclinicBrowser } from '../src/petclinic/browser.ts'
+import type { OperationAttempt, RunProgress } from '../src/domain.ts'
+import type { BrowserProposal } from '../src/petclinic/browser.ts'
+import { checkCoverage, validateIntent } from '../src/petclinic/scenario.ts'
+import type { IntentDraft } from '../src/petclinic/scenario.ts'
+
+const register = '名 Mina、姓 Helmerwick、住所 42 Test Lane、市 Sampletown、電話番号 2025550142 で登録する'
+const search = '姓を使って登録した人を探す'
+const details = '詳細の氏名、住所、市、電話番号が登録時の入力に一致する'
+const refs = Object.keys(owner).map(inputId => ({callId: 1, inputId}))
+const inputs = Object.entries(owner).map(([id, value]) => {
+  const start = register.indexOf(value)
+  return {id, value, quote: value, span: {start, end: start + value.length}}
+})
+function draft(quote: string, predicate: string, inputRefs: IntentDraft['instructions'][number]['inputRefs']): IntentDraft {
+  return {unsupported: [], inputs: predicate === 'register' ? inputs : [],
+    instructions: [{predicate, quote, span: {start: 0, end: quote.length}, inputRefs}]}
+}
+const drafts = [draft(register, 'register', refs), draft(search, 'search', refs.filter(ref => ref.inputId === 'lastName')), draft(details, 'details', refs)]
+type Choice =
+  | {role: 'link' | 'button'; name: string}
+  | {role: 'textbox'; name: string; field: keyof typeof owner}
+  | {role: 'row'; name: string; field: 'name' | 'address' | 'city' | 'telephone'}
+
+const app = await clinic()
+try {
+  const browser = await chromium.launch({env: {PATH: process.env.PATH!, HOME: process.env.HOME!}})
+  try {
+    const context = await browser.newContext({serviceWorkers: 'block', locale: 'en-US'})
+    const page = await context.newPage()
+    const requests: Array<{method: string; url: string}> = []
+    let workers = 0
+    let sockets = 0
+    context.on('request', request => requests.push({url: request.url(), method: request.method()}))
+    context.on('serviceworker', () => workers++)
+    page.on('worker', () => workers++)
+    page.on('websocket', () => sockets++)
+    const artifacts = resolve(process.env.PLAYHELMER_TEST_ARTIFACTS ?? '.playhelmer')
+    await mkdir(artifacts, {recursive: true})
+    const root = await mkdtemp(join(artifacts, 'petclinic-23-record-'))
+    const record = await RunRecord.create(root, 'integration')
+    if (!record.ok) throw Error('record')
+    const mode = process.env.CLINIC_BROWSER_CASE ?? 'normal'
+    const failDispatch = mode === 'storage-failure'
+    const storage = failDispatch ? {runId: record.value.runId, append: async (event: Parameters<typeof record.value.append>[0]) => {
+      const result = await record.value.append(event)
+      return event.kind === 'dispatching' ? {ok: false as const, error: {kind: 'write' as const, message: 'injected after publish'}} : result
+    }} : record.value
+    const target = await PetclinicBrowser.attach(page, origin, storage, owner, {serviceWorkers: 'block'})
+    await page.goto(origin + '/owners/find')
+    const choices: Record<string, Choice[]> = {
+      absence: [{role: 'textbox', name: 'Last Name', field: 'lastName'}, {role: 'button', name: 'Find Owner'}],
+      register: [{role: 'link', name: 'Add Owner'},
+        {role: 'textbox', name: 'First Name', field: 'firstName'}, {role: 'textbox', name: 'Last Name', field: 'lastName'},
+        {role: 'textbox', name: 'Address', field: 'address'}, {role: 'textbox', name: 'City', field: 'city'},
+        {role: 'textbox', name: 'Telephone', field: 'telephone'}, {role: 'button', name: 'Add Owner'}],
+      search: [{role: 'link', name: 'FIND OWNERS'}, {role: 'textbox', name: 'Last Name', field: 'lastName'}, {role: 'button', name: 'Find Owner'}],
+      details: [{role: 'row', name: 'Name', field: 'name'}, {role: 'row', name: 'Address', field: 'address'},
+        {role: 'row', name: 'City', field: 'city'}, {role: 'row', name: 'Telephone', field: 'telephone'}],
+    }
+    if (mode === 'outside') choices.absence = [{role: 'link', name: 'VETERINARIANS'}]
+    if (mode === 'assert-click') choices.details = [{role: 'link', name: 'FIND OWNERS'}]
+    let pending: BrowserProposal | undefined
+    let submission: {attempt: OperationAttempt; progress: RunProgress} | undefined
+    const run: RunExecution = new RunExecution('integration', {
+      prepareCall: (source, progress) => validateIntent(source, drafts[source.id - 1]!, progress),
+      nextOperation: async step => {
+        const choice = choices[step.id]?.[step.operations.length]
+        if (!choice) return {ok: true, value: null}
+        const observation = await target.observe()
+        const candidate = observation.candidates.find(item => item.role === choice.role
+          && (choice.role === 'row' ? item.name.startsWith(choice.name + ' ') : item.name.toLowerCase() === choice.name.toLowerCase()))
+        assert.ok(candidate, `${choice.role} ${choice.name} at ${page.url()}`)
+        const selection = {observationId: observation.id, candidateId: candidate.id}
+        pending = choice.role === 'textbox' ? {...selection, action: 'fill', field: choice.field}
+          : choice.role === 'row' ? {...selection, action: 'compare', field: choice.field}
+          : {...selection, action: 'click'}
+        return {ok: true, value: {id: observation.id, effect: step.id === 'register' && choice.role === 'button' ? 'write' : 'read',
+          observation: [observation.evidence]}}
+      },
+      execute: (operation, attempt) => {
+        const progress = run.progress
+        if (operation.effect === 'write') submission = {attempt, progress}
+        return target.execute(pending!, progress, attempt)
+      },
+      checkCoverage: progress => target.environmentViolation
+        ? {status: 'incomplete', gaps: [{requirementId: 'supported-environment', reason: target.environmentViolation}]}
+        : checkCoverage(progress),
+    })
+    if (mode === 'extra-page') await context.newPage()
+    if (mode === 'outside' || mode === 'extra-page' || failDispatch) {
+      await assert.rejects(run.act(register))
+      assert.equal((await run.finish()).verdict, 'inconclusive')
+    } else {
+      await run.act(register)
+      await run.act(search)
+      const before = requests.length
+      const detailUrl = page.url()
+      const assigned = await fetch(detailUrl).then(response => response.text())
+      if (mode === 'mismatch') await page.getByRole('row', {name: /Sampletown/}).getByRole('cell').evaluate(cell => {
+        cell.textContent = 'Mismatch'
+      })
+      if (mode === 'assert-click' || mode === 'mismatch') await assert.rejects(run.assert(details))
+      else await run.assert(details)
+      assert.deepEqual(requests.slice(before).filter(request => request.method !== 'GET'), [])
+      const final = await run.finish()
+      assert.equal(final.verdict, mode === 'assert-click' ? 'inconclusive' : mode === 'mismatch' ? 'failed' : 'passed')
+      if (mode === 'mismatch') assert.equal(final.progress.mismatch?.expectationId, 'city')
+      assert.equal(await fetch(detailUrl).then(response => response.text()), assigned)
+    }
+    const expectRegistered = mode !== 'outside' && mode !== 'extra-page' && !failDispatch
+    if (mode === 'normal' || failDispatch) {
+      assert.ok(submission)
+      assert.equal(target.submissionState, failDispatch ? 'uncertain' : 'registered')
+      // Probe the next AI proposal at the boundary with the same frozen registration contract.
+      // Moving the Page back to the form is test-only. It does not perform a business update.
+      if (failDispatch) await page.waitForURL('chrome-error://chromewebdata/', {timeout: 10000})
+      await page.goto(origin + '/owners/new')
+      for (const [field, value] of Object.entries(owner)) await page.locator(`input[name=${field}]`).fill(value)
+      const observation = await target.observe()
+      const button = observation.candidates.find(candidate => candidate.role === 'button' && candidate.name === 'Add Owner')
+      assert.ok(button)
+      const attempt = {...submission.attempt, attemptId: 100, operationId: observation.id}
+      const progress = structuredClone(submission.progress)
+      const step = progress.calls[attempt.callId - 1]?.steps.find(step => step.id === attempt.stepId)
+      assert.ok(step)
+      Object.assign(step, {operations: [...step.operations, {operation: {id: observation.id, effect: 'write', observation: [observation.evidence]},
+        state: 'started', attemptId: attempt.attemptId, startedAt: 0, evidence: []}]})
+      const result = await target.execute({action: 'click', candidateId: button.id, observationId: observation.id}, progress, attempt)
+      assert.ok('stop' in result && result.stop.code === 'invalid-operation')
+    }
+    assert.equal(target.statistics.fetchCalls, Number(expectRegistered))
+    assert.equal(target.statistics.responses, Number(expectRegistered))
+    assert.equal(target.statistics.requests, mode === 'outside' || mode === 'extra-page' ? 0 : 1)
+    assert.equal(target.statistics.consumed, mode === 'outside' || mode === 'extra-page' ? 0 : 1)
+    const result = await fetch(origin + '/owners?lastName=Helmerwick', {redirect: 'manual'})
+    assert.equal(result.status, expectRegistered ? 302 : 200)
+    if (expectRegistered) assert.match(result.headers.get('location') ?? '', /^\/owners\/\d+$/)
+    else assert.match(await result.text(), /has not been found/)
+    assert.equal(workers, 0)
+    assert.equal(sockets, 0)
+    const events = await RunRecord.read(root, 'integration')
+    if (!events.ok) throw Error('evidence')
+    const dispatch = events.value.find(event => event.kind === 'dispatching')
+    if (mode === 'outside' || mode === 'extra-page') assert.equal(dispatch, undefined)
+    else {
+      assert.ok(dispatch?.data && typeof dispatch.data === 'object' && 'attemptId' in dispatch.data)
+      const attemptId = dispatch.data.attemptId
+      const started = events.value.findIndex(event => event.kind === 'attempt-start' && event.data && typeof event.data === 'object'
+        && 'attemptId' in event.data && event.data.attemptId === attemptId)
+      assert.ok(started >= 0 && started < events.value.indexOf(dispatch))
+      assert.deepEqual(dispatch.data, events.value[started]?.data)
+    }
+    if (mode === 'outside' || mode === 'assert-click') {
+      assert.ok(events.value.some(event => event.kind === 'proposal' && event.data && typeof event.data === 'object'
+        && 'allowed' in event.data && event.data.allowed === false))
+    }
+    if (mode === 'extra-page') {
+      assert.equal(target.environmentViolation, 'additional Page')
+      assert.ok(events.value.some(event => event.kind === 'unsupported-environment'
+        && event.data && typeof event.data === 'object' && 'feature' in event.data && event.data.feature === 'additional Page'))
+      await assert.rejects(target.observe(), /Unsupported browser feature/)
+    }
+    await target.close()
+    console.log(mode, JSON.stringify({recordRoot: root, workers, sockets, observedRequests: requests.length, ...target.statistics}))
+  } finally {
+    await browser.close()
+  }
+} finally {
+  await app.stop()
+}
