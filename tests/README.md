@@ -85,6 +85,12 @@ JDK 17.0.21.1+2、固定 Chromium Headless Shell 161.0.8219.4、新規 H2、Cook
 
 `npm run check` と実装時点の `npm run test:unit` は成功（8ファイル）。`git diff --check` も成功。PR #14 の rebase 後、グループ2.5のテストを含む単体テスト10ファイルが PASS。Petclinic target が descriptor を付与し、実際の画面で Encore を再演する統合は 3.5 で確認する。3.3 の reporter 公開と 3.4 のキャッシュ差分は未実装。
 
+## タスク 3.3 の Reporter 公開
+
+`npm run check` と `npm run test:unit`（13ファイル）、`git diff --check` は成功。Reporter は Playwright 標準 reporter と併用し、最終試行の状態、期待状態、添付結果と末尾の保存済み `run-result` を照合してから候補を構造検証する。合格候補の不変 revision と `active.json` を切り替え、publication 結果を連番イベント外へ一度だけ保存する。競合、lock contention、候補改変、切替後の結果保存失敗、ディレクトリ同期の不確実性、後続 teardown 失敗の unit fault cases を確認した。固定 JDK 17 / Chromium / Petclinic の `npm test` は4件成功、実モデル試験2件 skip。
+
+実 Petclinic の通常 run は合格したが、現時点の target が操作に replay descriptor を付けないため Reporter は候補を `incomplete-map` として未公開にした。これは失敗側を安全に拒否する結果であり、実 Encore の公開成功は3.5で target descriptor と再演を統合した後に確認する。Reporter の成功公開は検証済み synthetic `RunResult` / candidate 統合テストで確認した。
+
 ## タスク 3.1 の実モデル接続
 
 `npm run check`、`npm run test:unit`（11ファイル）、`git diff --check` は成功した。モデル adapter の fetch mock で、遅延 API key 読取、strict 構造化要求、モデル・応答 ID と token 利用量の集計、現在の観測と契約に限定した選択肢、登録前の全入力確認、改変出力、拒否、不完全応答、無効 JSON、HTTP 認証・レート制限、要求期限、run 中断、40 要求上限を確認した。引用は一意な完全一致から UTF-16 半開範囲をローカル導出し、空・不存在・重複引用を拒否する。`npx playwright test examples/petclinic/openai-model.spec.ts` は default off のとき 2 件 skip し、API key の読取やモデル要求がない。
