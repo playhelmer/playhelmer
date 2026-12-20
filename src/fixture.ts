@@ -18,6 +18,19 @@ export type AgentSetup = {
   }>
 }
 
+/** Fixture boundary stays generic: environment violations override coverage and otherwise delegate to the supplied target. */
+export function withEnvironmentGuard(target: ExecutionTarget, violation: () => string | undefined): ExecutionTarget {
+  return {
+    prepareCall: (source, progress) => target.prepareCall(source, progress),
+    nextOperation: (step, progress) => target.nextOperation(step, progress),
+    execute: (operation, attempt) => target.execute(operation, attempt),
+    checkCoverage: progress => {
+      const reason = violation()
+      return reason ? {status: 'incomplete', gaps: [{requirementId: 'environment', reason}]} : target.checkCoverage(progress)
+    },
+  }
+}
+
 type Fixtures = {agent: RunAgent; agentSetup: AgentSetup | undefined}
 
 export const test = base.extend<Fixtures>({
@@ -34,15 +47,7 @@ export const test = base.extend<Fixtures>({
     const record = new LogicalRunRecord(opened.value, agentSetup.artifactRoot)
     let agent: RunAgent
     const session = await agentSetup.createTarget(page, record, () => agent.progress, () => agent.deadlineReached())
-    const target: ExecutionTarget = {
-      prepareCall: (source, progress) => session.target.prepareCall(source, progress),
-      nextOperation: (step, progress) => session.target.nextOperation(step, progress),
-      execute: (operation, attempt) => session.target.execute(operation, attempt),
-      checkCoverage: progress => {
-        const reason = session.violation()
-        return reason ? {status: 'incomplete', gaps: [{requirementId: 'environment', reason}]} : session.target.checkCoverage(progress)
-      },
-    }
+    const target = withEnvironmentGuard(session.target, () => session.violation())
     let stopping: Promise<void> | undefined
     const stop = () => { stopping ??= session.close() }
     agent = new RunAgent(record.runId, target, record, agentSetup.durationMs ?? 180000, agentSetup.reportMs ?? 30000, () => {
