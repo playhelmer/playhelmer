@@ -8,6 +8,7 @@
 
 - **対象**　管理下のローカル Spring Petclinic におけるオーナー登録・姓による検索・詳細確認。Chromium を使う既存の Playwright Test プロジェクトでの実行、AI による初回実行と引き継ぎ、標準コードによる再演とエクスポートを含む。
 - **後続の対象**　再演時にも AI が必須となる視覚・意味の判定、複数ブラウザーおよび CI 環境ごとの互換性検証。パラメータで別のオーナーを指定して再演する機能は、MVP の必須範囲外とする。
+- **責務の境界**　一般的な二重クリック対策、並行リクエスト制御、テストケース間の競合防止は PlayHelmer 独自の保証対象としない。AI の判断や Encore からの引き継ぎによる意図しない業務操作の重複は、AI の状況判断と必要最小限の決定的制御で防ぐ。登録済みと確認できた場合の再送禁止、送信成否が不明な場合の停止と証跡は維持する。
 - **試験環境**　管理下のローカル Petclinic と試験用の H2 データベースを使用する。初回実行と再演はそれぞれ、対象の姓で検索しても一致するオーナーが存在しない初期状態から始める。再演時は H2 を初期状態に戻し、初回実行で作成した再演用キャッシュを保持する。検索結果が1件の場合、Petclinic は一覧を経由せず詳細画面へ遷移する。 [Spring Petclinic のデータベース構成](https://github.com/spring-projects/spring-petclinic/blob/main/README.md#L62-L68) · [検索処理](https://github.com/spring-projects/spring-petclinic/blob/main/src/main/java/org/springframework/samples/petclinic/owner/OwnerController.java#L94-L146)
 
 ## 公開 API の方針
