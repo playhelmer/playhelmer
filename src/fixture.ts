@@ -1,0 +1,68 @@
+import { randomUUID } from 'node:crypto'
+import { test as base } from '@playwright/test'
+import type { Page } from '@playwright/test'
+import type { ExecutionTarget, RunProgress } from './domain.ts'
+import { RunAgent } from './agent.ts'
+import { LogicalRunRecord, RunRecord } from './evidence.ts'
+
+/** 対象が既存 Page と同一 run の記録を使うための接続。 */
+export type AgentSetup = {
+  artifactRoot: string
+  durationMs?: number
+  reportMs?: number
+  createTarget(page: Page, record: LogicalRunRecord, progress: () => RunProgress, deadlineReached: () => boolean): Promise<{
+    target: ExecutionTarget
+    /** 呼び出し直後に新規操作と送信許可を閉じる。 */
+    close(): Promise<void>
+    violation(): string | undefined
+  }>
+}
+
+type Fixtures = {agent: RunAgent; agentSetup: AgentSetup | undefined}
+
+export const test = base.extend<Fixtures>({
+  agentSetup: [undefined, {option: true}],
+  agent: async ({page, agentSetup, serviceWorkers, browserName}, use, testInfo) => {
+    if (!agentSetup) throw Error('Agent setup is required')
+    if (serviceWorkers !== 'block' || browserName !== 'chromium' || page.context().pages().length !== 1 || page.url() !== 'about:blank') {
+      throw Error('A fresh dedicated Page with service workers blocked is required')
+    }
+    const storage = await page.context().storageState()
+    if (storage.cookies.length || storage.origins.length) throw Error('An empty authentication state is required')
+    const opened = await RunRecord.create(agentSetup.artifactRoot, randomUUID())
+    if (!opened.ok) throw Error('Could not open run record')
+    const record = new LogicalRunRecord(opened.value, agentSetup.artifactRoot)
+    let agent: RunAgent
+    const session = await agentSetup.createTarget(page, record, () => agent.progress, () => agent.deadlineReached())
+    const target: ExecutionTarget = {
+      prepareCall: (source, progress) => session.target.prepareCall(source, progress),
+      nextOperation: (step, progress) => session.target.nextOperation(step, progress),
+      execute: (operation, attempt) => session.target.execute(operation, attempt),
+      checkCoverage: progress => {
+        const reason = session.violation()
+        return reason ? {status: 'incomplete', gaps: [{requirementId: 'environment', reason}]} : session.target.checkCoverage(progress)
+      },
+    }
+    let stopping: Promise<void> | undefined
+    const stop = () => { stopping ??= session.close() }
+    agent = new RunAgent(record.runId, target, record, agentSetup.durationMs ?? 180000, agentSetup.reportMs ?? 30000, () => {
+      stop()
+      void page.context().close().catch(() => undefined)
+    }, async () => {
+      stop()
+      try { await stopping }
+      finally { await page.context().close() }
+      await record.settle()
+      return session.violation()
+    })
+    try { await use(agent) }
+    finally {
+      const result = await agent.finish()
+      await testInfo.attach('playhelmer-result', {body: Buffer.from(JSON.stringify({result, evidence: agent.resultEvidence})), contentType: 'application/json'})
+      testInfo.annotations.push({type: 'playhelmer', description: result.verdict})
+      if (result.verdict !== 'passed') throw Error('PlayHelmer verdict: ' + result.verdict)
+    }
+  },
+})
+
+export { expect } from '@playwright/test'

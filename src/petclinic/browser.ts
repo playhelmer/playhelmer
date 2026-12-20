@@ -401,15 +401,10 @@ export class PetclinicBrowser {
     } finally { this.#busy = false; this.#activeAttempt = undefined }
   }
 
+  /** Seal operations but keep request and environment guards installed until the owner disposes this context. */
   async close(): Promise<void> {
     this.#closed = true
     this.#permit = undefined
     await Promise.allSettled([...this.#pending])
-    await this.#context.unroute('**/*', this.#route)
-    this.#page.off('worker', this.#worker)
-    this.#page.off('websocket', this.#socket)
-    this.#page.off('framenavigated', this.#navigated)
-    this.#context.off('serviceworker', this.#serviceWorker)
-    this.#context.off('page', this.#extraPage)
   }
 }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { PetclinicBrowser, allowedReadUrl, validRegistration, instructionForAttempt } from '../src/petclinic/browser.ts'
 import type { RunProgress } from '../src/domain.ts'
+import type { Route } from '@playwright/test'
 
 const origin = 'http://127.0.0.1:18765'
 const input = {firstName: 'Mina', lastName: 'Helmerwick', address: '42 Test Lane', city: 'Sampletown', telephone: '2025550142'}
@@ -56,11 +57,14 @@ test('rejects an incompatible Page and stops observation after an unsupported fe
   const handlers = new Map<string, () => void>()
   const contextHandlers = new Map<string, () => void>()
   let url = origin
+  let routeHandler: ((route: Route) => Promise<void>) | undefined
   const page = {url: () => url, workers: () => [], context: () => context,
     on: (event: string, callback: () => void) => handlers.set(event, callback),
     off: (event: string) => handlers.delete(event),
   } as unknown as import('@playwright/test').Page
-  const context = {pages: () => [page], serviceWorkers: () => [], route: async () => {}, unroute: async () => {},
+  const context = {pages: () => [page], serviceWorkers: () => [],
+    route: async (_pattern: string, handler: (route: Route) => Promise<void>) => { routeHandler = handler },
+    unroute: async () => { routeHandler = undefined },
     on: (event: string, callback: () => void) => contextHandlers.set(event, callback),
     off: (event: string) => contextHandlers.delete(event),
   }
@@ -81,6 +85,67 @@ test('rejects an incompatible Page and stops observation after an unsupported fe
   assert.equal(boundary.environmentViolation, 'dedicated Worker')
   assert.deepEqual(events, [{kind: 'unsupported-environment', data: {feature: 'dedicated Worker'}}])
   await boundary.close()
-  assert.equal(handlers.size, 0)
-  assert.equal(contextHandlers.size, 0)
+  assert.equal(handlers.size, 3)
+  assert.equal(contextHandlers.size, 2)
+  assert.ok(routeHandler)
+})
+
+test('keeps the request guard installed until the context is disposed on normal and deadline shutdown', async () => {
+  for (const deadline of [false, true]) {
+    const handlers = new Map<string, () => void>()
+    const contextHandlers = new Map<string, () => void>()
+    let routeHandler: ((route: Route) => Promise<void>) | undefined
+    let disposeContext!: () => void
+    let contextClosed = false
+    let unroutes = 0
+    const disposal = new Promise<void>(resolve => { disposeContext = resolve })
+    let context: {
+      pages: () => unknown[]
+      serviceWorkers: () => unknown[]
+      route: (pattern: string, handler: (route: Route) => Promise<void>) => Promise<void>
+      unroute: () => Promise<void>
+      close: () => Promise<void>
+      on: (event: string, callback: () => void) => void
+      off: (event: string) => void
+    }
+    const page = {url: () => 'about:blank', workers: () => [], context: () => context,
+      on: (event: string, callback: () => void) => handlers.set(event, callback),
+      off: (event: string) => handlers.delete(event),
+    } as unknown as import('@playwright/test').Page
+    context = {
+      pages: () => [page], serviceWorkers: () => [],
+      route: async (_pattern, handler) => { routeHandler = handler },
+      unroute: async () => { unroutes++; routeHandler = undefined },
+      close: async () => { await disposal; contextClosed = true; routeHandler = undefined; handlers.clear(); contextHandlers.clear() },
+      on: (event, callback) => contextHandlers.set(event, callback),
+      off: event => contextHandlers.delete(event),
+    }
+    const boundary = await PetclinicBrowser.attach(page, origin, {
+      runId: 'run', append: async () => ({ok: true, value: {runId: 'run', file: '000000000001.json'}}),
+    }, input, {serviceWorkers: 'block'})
+
+    const stopping = boundary.close()
+    let closing: Promise<void>
+    if (deadline) closing = context.close()
+    else {
+      await stopping
+      closing = context.close()
+    }
+    await stopping
+    assert.equal(contextClosed, false)
+    assert.equal(unroutes, 0)
+    assert.ok(routeHandler)
+
+    let aborted = false
+    let fetched = 0
+    await routeHandler({request: () => ({method: () => 'GET'}),
+      abort: async () => { aborted = true }, fetch: async () => { fetched++; throw Error('must not fetch') }} as unknown as Route)
+    assert.equal(aborted, true)
+    assert.equal(fetched, 0)
+
+    disposeContext()
+    await closing
+    assert.equal(contextClosed, true)
+    assert.equal(routeHandler, undefined)
+  }
 })
