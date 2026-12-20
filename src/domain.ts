@@ -37,7 +37,16 @@ export type Operation = Readonly<{
   id: OperationId
   effect: 'read' | 'write'
   observation?: readonly EvidenceRef[]
+  replay?: ReplayDescriptor
 }>
+
+export type ReplayLocator = Readonly<{ role: 'button' | 'link' | 'textbox' | 'row' | 'heading'; name: string }>
+/** Finite, target-validated data for fixed Playwright templates. Never executable source code. */
+export type ReplayDescriptor = Readonly<
+  | { kind: 'click'; locator: ReplayLocator }
+  | { kind: 'fill'; locator: ReplayLocator; inputRef: InputReference }
+  | { kind: 'expect-text'; locator: ReplayLocator; expectationId: string; expected: string }
+>
 
 export type OperationLocation = Readonly<{
   callId: number

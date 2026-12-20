@@ -79,3 +79,8 @@ JDK 17.0.21.1+2、固定 Chromium Headless Shell 161.0.8219.4、新規 H2、Cook
 `tests/dependency-boundary.test.ts` は TypeScript の解決済み import をたどり、`src/petclinic/` 以外の全 `src/**/*.ts` から Petclinic への直接・推移依存がないことを検査する。将来追加する共通コードも対象に含むため、エクスポート実装後にも同じ境界検査を使える。検査器には、共有ファイルから Petclinic を直接参照する負例と、共通モジュール経由で参照する負例を与える。
 
 `tests/fixture-boundary.test.ts` は Petclinic を import しないライブラリ対象を共通 fixture 境界に差し込み、対象の被覆結果の委譲、環境違反による被覆不足、汎用停止の判定不能を確認する。既存の `tests/execution.test.ts` は必須工程の欠落と確定した不一致の保持も検証する。`npm run check` と `npm run test:unit` はともに成功（単体テスト 9/9）。固定 Chromium のブラウザー統合はこの境界検査の対象外。
+## タスク 3.2 の検証
+
+`src/replay.ts` は合格・被覆完了の run から、自然言語と凍結契約、操作試行と証拠、対象が検証した有限の replay descriptor を含む非公開候補を生成する。標準コードは固定テンプレートで生成し、読込時は authoritative な元 `RunResult` と候補の呼び出し・契約・descriptor・証拠を照合してから、コードを再生成して一致を確認する。入力参照の先行順、期待の網羅、候補改変、生成コード改変、両 descriptor とコードと digest を一括で変える負例を確認した。
+
+`npm run check` と `npm run test:unit` は成功（8/8）。`git diff --check` も成功。Petclinic target が descriptor を付与し、実際の画面で Encore を再演する統合は 3.5 で確認する。3.3 の reporter 公開と 3.4 のキャッシュ差分は未実装。
