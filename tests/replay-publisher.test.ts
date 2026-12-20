@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createReplayCandidate } from '../src/replay.ts'
@@ -222,5 +222,38 @@ test('rejects a stale base revision for a different run', async () => {
     assert.equal(stale.status, 'not-published')
     assert.equal(stale.reason, 'base-version-conflict')
     assert.equal((await publisher.readActive(key))?.revisionId, first.revisionId)
+  } finally { await rm(root,{recursive:true,force:true}) }
+})
+
+test('blocks publication when active.json points to a missing revision and preserves the pointer', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'playhelmer-publish-'))
+  try {
+    const {result:firstResult} = passingRun()
+    await mkdir(join(root, 'runs', firstResult.progress.runId), {recursive:true})
+    const firstCandidate = createReplayCandidate(firstResult)
+    assert.equal(firstCandidate.ok, true)
+    if (!firstCandidate.ok) return
+    const publisher = new ReplayPublisher(root)
+    const first = await publisher.publish({key, scope, candidate:firstCandidate.value, sourceResult:firstResult, baseRevisionId:null,
+      basis:basis(firstResult.progress.runId, firstCandidate.value.candidateId)})
+    assert.equal(first.status, 'published')
+    assert.ok(first.revisionId)
+    const activePath = join(root, 'replay', key, 'active.json')
+    const pointerBefore = await (await import('node:fs/promises')).readFile(activePath, 'utf8')
+    await unlink(join(root, 'replay', key, 'revisions', `${first.revisionId}.json`))
+
+    const nextResult = JSON.parse(JSON.stringify(firstResult).replaceAll('run-1','run-dangling-active')) as typeof firstResult
+    await mkdir(join(root, 'runs', nextResult.progress.runId), {recursive:true})
+    const nextCandidate = createReplayCandidate(nextResult)
+    assert.equal(nextCandidate.ok, true)
+    if (!nextCandidate.ok) return
+    const rejected = await publisher.publish({key, scope, candidate:nextCandidate.value, sourceResult:nextResult, baseRevisionId:null,
+      basis:basis(nextResult.progress.runId, nextCandidate.value.candidateId)})
+    assert.equal(rejected.status, 'not-published')
+    assert.equal(rejected.reason, 'active-version-unreadable')
+    assert.equal(await (await import('node:fs/promises')).readFile(activePath, 'utf8'), pointerBefore)
+    await assert.rejects(() => publisher.readActive(key))
+    const record = JSON.parse(await (await import('node:fs/promises')).readFile(join(root,'runs',nextResult.progress.runId,'publication.json'),'utf8'))
+    assert.equal(record.status, 'not-published')
   } finally { await rm(root,{recursive:true,force:true}) }
 })

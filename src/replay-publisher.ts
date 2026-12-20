@@ -191,29 +191,32 @@ export class ReplayPublisher {
   }
 
   async #readActive(path: string): Promise<{revisionId: string; revision?: ReplayRevision} | undefined> {
+    let info: Awaited<ReturnType<typeof lstat>>
     try {
-      const info = await lstat(path)
-      if (!info.isFile()) throw new Error('active pointer is not a file')
-      const pointer: unknown = JSON.parse(await readFile(path, 'utf8'))
-      if (!pointer || typeof pointer !== 'object' || !('revisionId' in pointer) || !safeId(pointer.revisionId)) throw new Error('invalid pointer')
-      const directory = path.slice(0, path.lastIndexOf('/'))
-      const key = directory.slice(directory.lastIndexOf('/') + 1)
-      const revisionPath = join(directory, 'revisions', `${pointer.revisionId}.json`)
-      const revisionInfo = await lstat(revisionPath)
-      if (!revisionInfo.isFile()) throw new Error('revision is not a regular file')
-      const revision: unknown = JSON.parse(await readFile(revisionPath, 'utf8'))
-      if (!revision || typeof revision !== 'object' || !('revisionId' in revision) || revision.revisionId !== pointer.revisionId
-        || !('formatVersion' in revision) || revision.formatVersion !== 1 || !('key' in revision) || revision.key !== key) throw new Error('invalid revision')
-      const item = revision as ReplayRevision
-      if (!safeId(item.sourceRunId) || item.sourceRunId !== item.sourceResult.progress.runId || item.candidateId !== item.candidate.candidateId
-        || item.publicationBasis.runId !== item.sourceRunId || item.publicationBasis.candidateId !== item.candidateId
-        || digest({key:item.key, baseRevisionId:item.baseRevisionId, candidateId:item.candidateId, runId:item.sourceRunId, basis:item.publicationBasis}) !== item.revisionId
-        || !validateReplayCandidate(item.candidate, item.sourceResult).ok) throw new Error('revision provenance or candidate validation failed')
-      return {revisionId: pointer.revisionId, revision: item}
+      info = await lstat(path)
     } catch (error) {
+      // Only a missing active pointer means the publication key has never been published.
+      // A missing revision after an existing pointer is corruption and must remain visible.
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
       throw error
     }
+    if (!info.isFile()) throw new Error('active pointer is not a file')
+    const pointer: unknown = JSON.parse(await readFile(path, 'utf8'))
+    if (!pointer || typeof pointer !== 'object' || !('revisionId' in pointer) || !safeId(pointer.revisionId)) throw new Error('invalid pointer')
+    const directory = path.slice(0, path.lastIndexOf('/'))
+    const key = directory.slice(directory.lastIndexOf('/') + 1)
+    const revisionPath = join(directory, 'revisions', `${pointer.revisionId}.json`)
+    const revisionInfo = await lstat(revisionPath)
+    if (!revisionInfo.isFile()) throw new Error('revision is not a regular file')
+    const revision: unknown = JSON.parse(await readFile(revisionPath, 'utf8'))
+    if (!revision || typeof revision !== 'object' || !('revisionId' in revision) || revision.revisionId !== pointer.revisionId
+      || !('formatVersion' in revision) || revision.formatVersion !== 1 || !('key' in revision) || revision.key !== key) throw new Error('invalid revision')
+    const item = revision as ReplayRevision
+    if (!safeId(item.sourceRunId) || item.sourceRunId !== item.sourceResult.progress.runId || item.candidateId !== item.candidate.candidateId
+      || item.publicationBasis.runId !== item.sourceRunId || item.publicationBasis.candidateId !== item.candidateId
+      || digest({key:item.key, baseRevisionId:item.baseRevisionId, candidateId:item.candidateId, runId:item.sourceRunId, basis:item.publicationBasis}) !== item.revisionId
+      || !validateReplayCandidate(item.candidate, item.sourceResult).ok) throw new Error('revision provenance or candidate validation failed')
+    return {revisionId: pointer.revisionId, revision: item}
   }
 
   async recordNotPublished(runId: string, reason: string): Promise<boolean> {

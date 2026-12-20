@@ -87,7 +87,7 @@ JDK 17.0.21.1+2、固定 Chromium Headless Shell 161.0.8219.4、新規 H2、Cook
 
 ## タスク 3.3 の Reporter 公開
 
-`npm run check` と `npm run test:unit`（13ファイル）、`git diff --check` は成功。Reporter は Playwright 標準 reporter と併用し、最終試行の状態、期待状態、添付結果と末尾の保存済み `run-result` を照合してから候補を構造検証する。合格候補の不変 revision と `active.json` を切り替え、publication 結果を連番イベント外へ一度だけ保存する。競合、lock contention、候補改変、切替後の結果保存失敗、ディレクトリ同期の不確実性、後続 teardown 失敗の unit fault cases を確認した。固定 JDK 17 / Chromium / Petclinic の `npm test` は4件成功、実モデル試験2件 skip。
+`npm run check` と `npm run test:unit`（13ファイル）、`git diff --check` は成功。Reporter は Playwright 標準 reporter と併用し、最終試行の状態、期待状態、添付結果と末尾の保存済み `run-result` を照合してから候補を構造検証する。合格候補の不変 revision と `active.json` を切り替え、publication 結果を連番イベント外へ一度だけ保存する。競合、lock contention、候補改変、切替後の結果保存失敗、ディレクトリ同期の不確実性、後続 teardown 失敗の unit fault cases を確認した。追加回帰テストで、既存 `active.json` の参照先 revision が欠損した場合は未公開状態と区別して publication を拒否し、ポインタを保持することも確認した。固定 JDK 17 / Chromium / Petclinic の `npm test` は4件成功、実モデル試験2件 skip。
 
 実 Petclinic の通常 run は合格したが、現時点の target が操作に replay descriptor を付けないため Reporter は候補を `incomplete-map` として未公開にした。これは失敗側を安全に拒否する結果であり、実 Encore の公開成功は3.5で target descriptor と再演を統合した後に確認する。Reporter の成功公開は検証済み synthetic `RunResult` / candidate 統合テストで確認した。
 
