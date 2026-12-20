@@ -217,14 +217,24 @@ export class RunExecution {
     return refs.every(ref => ref.runId === this.#runId && ref.id.trim().length > 0)
   }
 
-  async finish(): Promise<RunResult> {
+  interrupt(stop: Stop): void {
+    if (!this.#result) this.#recordStop(stop)
+  }
+
+  async finish(timeoutMs?: number): Promise<RunResult> {
     if (!this.#result) {
       if (this.#active && !this.#mismatch) {
         this.#recordStop({ code: 'interrupted', reason: 'The run ended during an active call' })
       }
       // An already-started operation can still return a confirmed mismatch while it settles.
       const settled = this.#active?.catch(() => undefined) ?? Promise.resolve()
-      this.#result = settled.then(() => this.#finalResult())
+      if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs < 0)) {
+        throw new RunExecutionError('Invalid finish timeout')
+      }
+      this.#result = timeoutMs === undefined ? settled.then(() => this.#finalResult()) : new Promise(resolve => {
+        const timer = setTimeout(() => resolve(this.#finalResult()), timeoutMs)
+        void settled.then(() => { clearTimeout(timer); resolve(this.#finalResult()) })
+      })
     }
     return structuredClone(await this.#result)
   }

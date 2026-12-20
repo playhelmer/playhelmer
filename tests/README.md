@@ -56,3 +56,18 @@ JDK 17.0.21.1+2、固定 Chromium Headless Shell 161.0.8219.4、新規 H2、Cook
 制御したモデル相当の応答を使い、凍結済み契約・工程と画面観測の両方に結び付いた提案から、標準の `locator.click()` で実フォームを送信する。正常試行では送信・応答が各一件で、再検索は一件の詳細へ遷移した。保存失敗注入では試行開始と `dispatching` の同一 ID を記録した状態で転送・登録ゼロを観測した。許可外の操作と assert 中のクリックは拒否された。詳細の表示値を意図的に変えた試行は不合格になり、サーバーから読み出した内容は assert の前後で変わらなかった。論理証拠の fixture 統合と Encore による再演・引き継ぎの実証は後続タスクの対象。
 
 追加 Page を実際に作成した試行では、対応環境の前提違反を記録して判定不能とし、登録の転送・登録がゼロであることを確認した。
+
+## タスク 2.4 の検証
+
+固定 Chromium Headless Shell 161.0.8219.4（Playwright 1.66.1、rev 1260）と Temurin JDK 17.0.21.1+2、固定 Petclinic JAR で確認した。基準状態 `223c3e2` の標準 `npm test` は ESM と Chromium smoke の2件が成功。タスク2.4変更後は `npm run check` と `npm run test:unit` が成功し、`JAVA_HOME` と `PETCLINIC_JAR` を設定した標準 `npm test` は4件成功した。既存の ESM・Chromium smoke と二つの Petclinic 経路を同じ runner で実行した。サンドボックス内では Chromium が host operation の権限エラーで停止したため、固定版の正式実行は権限付き環境で行った。この結果は Debian Chromium の診断結果と混同しない。
+
+`sh tests/run-fixture-integration.sh` は通信を localhost の Petclinic に絞った名前空間で4件成功した。後処理で2つの新規 H2 run を再読込し、異なる提案経路、同一 run の自然言語・観測・提案・操作・判定、論理証拠 ID と連番イベントファイルの対応を確認した。導入例は Playwright 標準の `mergeTests` で既存 `test.extend()` と agent fixture を組み合わせ、既存 fixture の marker と agent に渡る Page の同一性を runner 上で検査する。逆向きの Page 同一性 assertion は RED として両経路で失敗し、正しい assertion に戻した後の統合は成功した。
+
+`sh tests/run-fixture-failures.sh` は各ケースを標準 runner で実行し、次を確認した。
+
+- 詳細値の確定不一致は `failed` として添付され、後続の失敗で上書きされない。
+- 必須の検証欠落、追加 Page による環境前提違反、記録失敗、期限超過は `inconclusive` として理由付きで添付される。
+- 期限超過では停止イベントを保存し、未完了のモデル応答を待ち続けず、context が閉じたことを確認する。終了・保存に使う報告予算が尽きたケースでは、存在しない最終記録への論理参照を添付しない。
+- `tests/agent.test.ts` は run の期限後に `finish()` を呼んだ場合の `passed` 誤判定を検出する。独立レビューでは duration 20 ms / report 100 ms、act 完了後 30 ms 待機を再現し、期限停止と保存済み判定がともに `inconclusive`、確定済み不一致は期限後も `failed` のままと確認した。
+
+対応環境の保証は固定 Petclinic のローカル Chromium 経路に限る。Worker・WebSocket・アプリ内バックグラウンド業務更新がないことを対象ソース、構成、通常実行の観測範囲で確認した。Playwright 公開 API の外にある全通信の監査や将来のアプリ構成への包括保証はしていない。実際の Encore から AI への引き継ぎと重複登録防止は 4.1〜4.3 の検証対象として残す。

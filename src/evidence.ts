@@ -126,3 +126,56 @@ export class RunRecord {
     }
   }
 }
+
+/** 実行中の論理 ID を、永続化に成功したイベントの物理参照に対応付ける。 */
+export class LogicalRunRecord {
+  readonly #record: RunRecord
+  readonly #root: string
+  readonly #index = new Map<string, string>()
+  readonly #pending = new Set<Promise<EvidenceResult<EvidenceRef>>>()
+  #failed = false
+
+  constructor(record: RunRecord, root: string) { this.#record = record; this.#root = root }
+  get runId(): string { return this.#record.runId }
+
+  async append(event: RunEvent): Promise<EvidenceResult<EvidenceRef>> {
+    const id = randomUUID()
+    const pending = this.#record.append({kind: event.kind, data: {logicalId: id, payload: event.data ?? null}})
+    this.#pending.add(pending)
+    try {
+      const result = await pending
+      if (!result.ok) { this.#failed = true; return result }
+      this.#index.set(id, result.value.file)
+      return {ok: true, value: {runId: result.value.runId, file: id}}
+    } catch (error) { this.#failed = true; throw error }
+    finally { this.#pending.delete(pending) }
+  }
+
+  async settle(): Promise<void> { await Promise.allSettled([...this.#pending]) }
+
+  resolve(ref: {runId: string; id: string}): EvidenceRef | undefined {
+    const file = ref.runId === this.runId ? this.#index.get(ref.id) : undefined
+    return file ? {runId: this.runId, file} : undefined
+  }
+
+  async verifyEvidence(refs: readonly {runId: string; id: string}[]): Promise<boolean> {
+    const recovered = await LogicalRunRecord.readIndex(this.#root, this.runId)
+    return !this.#failed && recovered.ok && refs.every(ref => ref.runId === this.runId
+      && !!this.#index.get(ref.id) && recovered.value.get(ref.id) === this.#index.get(ref.id))
+  }
+
+  static async readIndex(root: string, runId: string): Promise<EvidenceResult<Map<string, string>>> {
+    const result = await RunRecord.read(root, runId)
+    if (!result.ok) return result
+    const index = new Map<string, string>()
+    for (const [number, event] of result.value.entries()) {
+      const data = event.data
+      if (!data || typeof data !== 'object' || Array.isArray(data) || !('logicalId' in data)
+        || typeof data.logicalId !== 'string' || !data.logicalId.trim() || index.has(data.logicalId)) {
+        return failure('read', 'Invalid or duplicate logical evidence ID')
+      }
+      index.set(data.logicalId, eventFilename(number + 1))
+    }
+    return {ok: true, value: index}
+  }
+}
