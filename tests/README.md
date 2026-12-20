@@ -83,4 +83,10 @@ JDK 17.0.21.1+2、固定 Chromium Headless Shell 161.0.8219.4、新規 H2、Cook
 
 `src/replay.ts` は合格・被覆完了の run から、自然言語と凍結契約、操作試行と証拠、対象が検証した有限の replay descriptor を含む非公開候補を生成する。標準コードは固定テンプレートで生成し、読込時は authoritative な元 `RunResult` と候補の呼び出し・契約・descriptor・証拠を照合してから、コードを再生成して一致を確認する。入力参照の先行順、期待の網羅、候補改変、生成コード改変、両 descriptor とコードと digest を一括で変える負例を確認した。
 
-`npm run check` と `npm run test:unit` は成功（8/8）。`git diff --check` も成功。Petclinic target が descriptor を付与し、実際の画面で Encore を再演する統合は 3.5 で確認する。3.3 の reporter 公開と 3.4 のキャッシュ差分は未実装。
+`npm run check` と実装時点の `npm run test:unit` は成功（8ファイル）。`git diff --check` も成功。PR #14 の rebase 後、グループ2.5のテストを含む単体テスト10ファイルが PASS。Petclinic target が descriptor を付与し、実際の画面で Encore を再演する統合は 3.5 で確認する。3.3 の reporter 公開と 3.4 のキャッシュ差分は未実装。
+
+## タスク 3.1 の実モデル接続
+
+`npm run check`、`npm run test:unit`（11ファイル）、`git diff --check` は成功した。モデル adapter の fetch mock で、遅延 API key 読取、strict 構造化要求、モデル・応答 ID と token 利用量の集計、現在の観測と契約に限定した選択肢、登録前の全入力確認、改変出力、拒否、不完全応答、無効 JSON、HTTP 認証・レート制限、要求期限、run 中断、40 要求上限を確認した。引用は一意な完全一致から UTF-16 半開範囲をローカル導出し、空・不存在・重複引用を拒否する。`npx playwright test examples/petclinic/openai-model.spec.ts` は default off のとき 2 件 skip し、API key の読取やモデル要求がない。
+
+実モデル統合試験は固定 JDK 17.0.21.1+2、Chromium Headless Shell 161.0.8219.4、Petclinic commit `3be767b4d6ebde5e331302c546d31a3e6884737c`、新規 H2 を使い、通常 UI と Add Owner リンクを変更した UI の両方で成功した。各ケースは同じ自然言語シナリオ、19 API 要求、被覆 complete、PlayHelmer verdict `passed` だった。通常 UI は input 16,628 / cached input 6,688 / output 1,691 tokens、変更 UI は input 16,616 / cached input 6,688 / output 1,739 tokens。モデル応答本文と API key は保存・出力していない。最終 JSON report と logical run evidence の実測値のみを使い、過去の失敗試行を成功証拠に流用していない。外部 API を使う実行手順と環境制約は [setup.md](../examples/petclinic/setup.md) に記載した。

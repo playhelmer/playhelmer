@@ -38,19 +38,21 @@ test('accepts an operation only when it belongs to the active call, step and fro
 })
 
 test('does not execute a proposal backed only by a caller-supplied quotation', async () => {
+  const events: import('../src/evidence.ts').RunEvent[] = []
   const page = {url: () => 'about:blank', workers: () => [], on: () => {}, context: () => ({
     pages: () => [page], serviceWorkers: () => [],
     route: async () => {}, on: () => {},
   })} as unknown as import('@playwright/test').Page
   const browser = await PetclinicBrowser.attach(page, origin, {
     runId: 'run',
-    append: async () => ({ok: true, value: {runId: 'run', file: '000000000001.json'}}),
+    append: async event => {events.push(event); return {ok: true, value: {runId: 'run', file: '000000000001.json'}}},
   }, input, {serviceWorkers: 'block'})
   const result = await browser.execute({action: 'click', candidateId: '1', observationId: '1'},
     {runId: 'run', calls: []},
     {callId: 1, stepId: 'register', operationId: 'op', attemptId: 7})
   assert.equal(result.state, 'stopped')
   assert.ok('stop' in result && result.stop.code === 'invalid-contract')
+  assert.equal(events.find(event => event.kind === 'proposal')?.data && (events.find(event => event.kind === 'proposal')?.data as Record<string, unknown>).denialCode, 'missing-instruction')
 })
 
 test('rejects an incompatible Page and stops observation after an unsupported feature appears', async () => {
