@@ -276,8 +276,9 @@ export async function createPetclinicTarget(page: Page, record: Pick<LogicalRunR
         }
         if (!action) action = descriptor
         if (!action) return stop(`Verified ${proposal.action} operation in step ${step.id} has no source-backed Playwright descriptor`)
-        pending.set(observation.id, {proposal, replay: action, ...(replayIndex === undefined ? {} : {replayIndex})})
-        return {ok: true, value: {id: observation.id, effect, observation: [observation.evidence], replay: action}}
+        const operationId = `${call!.source.id}:${step.id}:${step.operations.length + 1}`
+        pending.set(operationId, {proposal, replay: action, ...(replayIndex === undefined ? {} : {replayIndex})})
+        return {ok: true, value: {id: operationId, effect, observation: [observation.evidence], replay: action}}
       } catch { return stop('Could not obtain an operation proposal') }
     },
     async execute(operation, attempt) {
