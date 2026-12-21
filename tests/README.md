@@ -51,7 +51,7 @@ JDK 17.0.21.1+2、固定 Chromium Headless Shell 161.0.8219.4、新規 H2、Cook
 
 ### 契約とブラウザー操作を接続した再検証
 
-`JAVA_HOME` と `PETCLINIC_JAR` を指定して `sh spikes/isolated.sh petclinic-browser` を実行する。`CLINIC_BROWSER_CASE` で `normal`、`storage-failure`、`outside`、`assert-click`、`mismatch`、`extra-page`、`assertion-mismatch`、`assertion-ambiguous`、`assertion-throw`、`count-assertion-mismatch`、`count-assertion-throw` を選べる。各実行は固定版 Petclinic と新規 H2 を起動し、実行記録を `.playhelmer/` に保存する。`PLAYHELMER_TEST_ARTIFACTS` で保存先を指定できる。
+`JAVA_HOME` と `PETCLINIC_JAR` を指定して `sh spikes/isolated.sh petclinic-browser` を実行する。`CLINIC_BROWSER_CASE` で `normal`、`storage-failure`、`outside`、`assert-click`、`mismatch`、`extra-page`、`assertion-mismatch`、`assertion-ambiguous`、`assertion-throw`、`count-assertion-mismatch`、`count-assertion-throw`、`search-multiple-results`、`search-malformed-results` を選べる。各実行は固定版 Petclinic と新規 H2 を起動し、実行記録を `.playhelmer/` に保存する。`PLAYHELMER_TEST_ARTIFACTS` で保存先を指定できる。
 
 制御したモデル相当の応答を使い、凍結済み契約・工程と画面観測の両方に結び付いた提案から、標準の `locator.click()` で実フォームを送信する。正常試行では送信・応答が各一件で、再検索は一件の詳細へ遷移した。保存失敗注入では試行開始と `dispatching` の同一 ID を記録した状態で転送・登録ゼロを観測した。許可外の操作と assert 中のクリックは拒否された。詳細の表示値を意図的に変えた試行は不合格になり、サーバーから読み出した内容は assert の前後で変わらなかった。
 
@@ -178,7 +178,7 @@ origin/develop を取得し、`fb623b14516e046d7b8397a3738422017e4ed91d` が現�
 レビュー対象は PR #18 の `8a98b05a8af3535b914c14c6c2dde79c9df0e0d3`。基準 develop は `fb623b14516e046d7b8397a3738422017e4ed91d`。指摘は妥当で、修正は承認済みの `design.md` と要件4.4に沿って行った。
 
 - 候補の `code` から生成した operation ごとの ESM 関数を検証後に import し、現在の対象側で確認済みの観測、先行証拠、送信許可の内側から同じ関数を実行する。入力欄は対象が確認した input name に対応するセレクター、リンク等は Playwright role locator を使う。AI 有効でも Encore が有効な通常再演では lazy provider を生成せず、API key に触れない。
-- 詳細の標準コードは期待値ではなく row header（Name / Address / City / Telephone）で行を特定し、行全体を header + expected value と照合する。Petclinic の固定環境で住所と市の表示値を入れ替えた失敗注入が `failed` となり、誤合格しないことを確認した。single-result は詳細ページの heading count が正確に1であることを期待値 `1` と比較し、登録 URL と現在の検索証拠も要求する。
+- 詳細の標準コードは期待値ではなく row header（Name / Address / City / Telephone）で行を特定し、行全体を header + expected value と照合する。Petclinic の固定環境で住所と市の表示値を入れ替えた失敗注入が `failed` となり、誤合格しないことを確認した。single-result は見出し件数を使わず、Petclinic の姓検索応答が登録済み詳細へ302リダイレクトした証拠、または現在の検索結果 `#owners tbody tr` の件数で検証する。見出し重複のみでは検索結果件数の不一致を確定しない。
 - 3.4 の call / operation prefix 計画を実際の target に接続した。最初の call / operation 差分以降は共有の再利用上限が減るだけで、後続 call の旧契約・操作が再開しない。operation descriptor がない場合も当該 call の残りの旧操作を止める。再演対象の call 3 での operation 差分後に call 4 を再利用できない単体回帰を追加した。current-run の観測、事前条件、期待値根拠は通常の target guard で再確認する。
 - `ReplayRunTrace` に revision ID、source run ID、current run ID、`encore` / `mixed` / `ai` path、実再演状態、call / operation 数、最初の差分と理由を記録する。
 
@@ -195,7 +195,15 @@ AI有効の変更期待値では、モデルが未対応の解釈を返した試
 
 生成済みコードの operation 関数を直接 import / invocation する単体試験、詳細 header/value の生成試験、locator 値の入替えブラウザー試験を追加した。target は工程完了の早期 return 前に保存操作の未使用末尾を検出し、工程未完了で保存列を使い切った場合も追加操作として差分化する。どちらも共有 reuse window を下げる。Petclinic target が使う `closeReplaySuffixForStep` を直接呼ぶ回帰で、call 3 の追加・削除差分後に call 4 が再利用できないことを確認した。`sh tests/run-fixture-failures.sh` は mismatch、無効な提案、期限切れ、観測遅延を理由付きで拒否し、各レポート証拠の添付まで完了した。
 
-標準 `toHaveText` の例外と確定した期待値不一致を分離した。重複した City row により Playwright assertion が例外になるケース、および期待値が実測と一致しているのに assertion が例外となる注入ケースは `inconclusive`。一意の City row の実測値が期待値と異なるケースは assertion 例外があっても `failed`。同じ分類を `single-result` の見出し件数でも確認した。
+標準 `toHaveText` の例外と確定した期待値不一致を分離した。重複した City row により Playwright assertion が例外になるケース、および期待値が実測と一致しているのに assertion が例外となる注入ケースは `inconclusive`。一意の City row の実測値が期待値と異なるケースは assertion 例外があっても `failed`。
+
+追加独立レビューで、`single-result` の標準 descriptor が詳細ページの `Owner Information` 見出し件数を検索結果件数として扱っていた点は妥当な指摘と確認した。見出しを複製するだけの注入では自然言語の期待に対する確定した不一致にならない。固定ブラウザー統合では、複製見出しがあってもPetclinic検索302応答が登録済み詳細を示す証拠から一件として合格した。真の複数検索結果は `#owners` の正確な結果テーブルから行数を読み、2行の場合は `single-result` を `failed` とした。実測証跡は検索URL・応答状態・遷移先・table/body/row件数を含む。table、直接tbody、5列のheader、各owner rowの構造のいずれかが欠落・曖昧な場合は、検索件数を確定せず `inconclusive` とした。missing tbody 注入も実測した。
+
+同じレビューで、`replayTestPath` が試験階層内の任意位置にあるファイル名一致を除去していた点も妥当と確認した。除外対象をPlaywright titlePath先頭の空ルートに続くファイルsuite要素に限定し、同じ文字列のdescribe名・試験名は保持する。Reporterとfixtureはいずれも同一 helper を使う。回帰テストは任意階層で一致するファイル名が test identity とReplay keyに残ることを確認する。
+
+RED証跡では、旧 `replayTestPath` に対してファイル名と同じ文字列を中間describe相当位置に置く試験IDテストが失敗し、その要素が消えて異なるIDが同一になり得ることを再現した。旧ブラウザー target では、詳細見出しを複製した回帰が検索件数 `2` と誤認して assertion を失敗させた。修正後は、通常の重複見出し + 検索302が `passed`、検証済み結果表の2行が `failed`、tbodyを除去した曖昧構造が `inconclusive` になることを固定Petclinic / Chromiumで確認した。HTTP要求数などの既存送信境界も継続して確認した。
+
+この変更後の型検査、単体テスト（14/14）、`git diff --check` と固定構成の標準 `npm test` は成功した。標準ゲートは4件 PASS、実モデル専用2件 SKIP。別途空キャッシュ実モデルを2回試したが、双方ともモデルの意味解釈が承認済みPetclinic契約に合わず `inconclusive` で停止し、Encoreは公開されなかった。この二件を初回合格として扱わない。対象specに一致するEncoreがない状態での replay-only 試行も再演成功ではない。前節の先行実モデル初回・公開・再演成功記録は維持し、今回の追加実モデル再試行とは区別する。独立レビューは検証table構造と比較証跡の出典を追加確認したうえで **APPROVE、blocking findingsなし**。
 
 品質ゲートは `npm run check` 成功、`npm run test:unit` 14/14、`git diff --check` 成功、標準 `npm test` 4 PASS / 実モデル専用2 SKIP。標準ゲートの SKIP は上表の別途実測とは別扱い。Chromium は既存 README の `/proc/self/maps` 再現条件に従い、固定設定と起動引数を変えず権限付き実行コンテキストで起動した。
 

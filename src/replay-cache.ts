@@ -33,7 +33,11 @@ function canonicalPath(path: string): string {
 export function replayTestPath(titlePath: readonly string[], specPath: string): readonly string[] {
   if (!Array.isArray(titlePath) || typeof specPath !== 'string') throw new TypeError('Invalid Playwright test path')
   const file = canonicalPath(specPath)
-  return titlePath.filter(item => typeof item === 'string' && item.trim().length > 0 && canonicalPath(item) !== file)
+  // Playwright titlePath starts with the empty root title, followed by the file suite.
+  // Only that structural file entry is metadata; a same-named describe/test title is user identity.
+  const fileIndex = titlePath[0] === '' ? 1 : 0
+  return titlePath.filter((item, index) => typeof item === 'string' && item.trim().length > 0
+    && !(index === fileIndex && canonicalPath(item) === file))
 }
 
 function validString(value: unknown): value is string {

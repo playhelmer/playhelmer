@@ -18,7 +18,7 @@ const changedDetails = '詳細の氏名、住所、市、電話番号を照合�
 const mode = process.env.CLINIC_BROWSER_CASE ?? 'normal'
 const countAssertionText = '検索結果は一件で、' + details
 const assertionText = mode === 'changed-expectation' ? changedDetails
-  : mode.startsWith('count-assertion-') ? countAssertionText : details
+  : mode.startsWith('count-assertion-') || mode === 'search-multiple-results' || mode === 'search-malformed-results' ? countAssertionText : details
 const refs = Object.keys(owner).map(inputId => ({callId: 1, inputId}))
 const inputs = Object.entries(owner).map(([id, value]) => {
   const start = register.indexOf(value)
@@ -40,7 +40,7 @@ const countDraft: IntentDraft = {unsupported: [], inputs: [], expectedValues: []
   {predicate: 'details', quote: details, span: {start: countDetailsStart, end: countDetailsStart + details.length}, inputRefs: refs},
 ]}
 const drafts = [draft(register, 'register', refs), draft(search, 'search', refs.filter(ref => ref.inputId === 'lastName')),
-  mode.startsWith('count-assertion-') ? countDraft : detailDraft]
+  mode.startsWith('count-assertion-') || mode === 'search-multiple-results' || mode === 'search-malformed-results' ? countDraft : detailDraft]
 type Choice =
   | {role: 'link' | 'button'; name: string}
   | {role: 'textbox'; name: string; field: keyof typeof owner}
@@ -89,7 +89,7 @@ try {
     const run: RunExecution = new RunExecution('integration', {
       prepareCall: (source, progress) => validateIntent(source, drafts[source.id - 1]!, progress),
       nextOperation: async step => {
-        if (step.id === 'unique') {
+        if (step.id === 'unique' && step.operations.length === 0) {
           const observation = await target.observe()
           pending = {action: 'verify-search', observationId: observation.id}
           return {ok: true, value: {id: observation.id, effect: 'read', observation: [observation.evidence]}}
@@ -141,6 +141,14 @@ try {
       await run.act(register)
       await run.act(search)
       const before = requests.length
+      if (mode === 'search-multiple-results' || mode === 'search-malformed-results') {
+        const response = await fetch(origin + '/owners/new', {method: 'POST', redirect: 'manual',
+          headers: {'content-type': 'application/x-www-form-urlencoded'},
+          body: new URLSearchParams({firstName: 'Mira', lastName: owner.lastName, address: '99 Other Road', city: 'Elsewhere', telephone: '2025550199'})})
+        assert.equal(response.status, 302, 'test setup adds a second matching owner')
+        await page.goto(origin + '/owners?lastName=' + encodeURIComponent(owner.lastName))
+        if (mode === 'search-malformed-results') await page.locator('#owners tbody').evaluate(body => body.remove())
+      }
       const detailUrl = page.url()
       const assigned = await fetch(detailUrl).then(response => response.text())
       if (mode === 'mismatch' || mode === 'assertion-mismatch') await page.getByRole('row', {name: /Sampletown/}).getByRole('cell').evaluate(cell => {
@@ -161,17 +169,20 @@ try {
         heading.after(duplicate)
       })
       if (['assert-click', 'mismatch', 'changed-expectation', 'assertion-mismatch', 'assertion-ambiguous', 'assertion-throw',
-        'count-assertion-mismatch', 'count-assertion-throw'].includes(mode)) {
+        'search-multiple-results', 'search-malformed-results'].includes(mode)) {
         await assert.rejects(run.assert(assertionText))
       }
       else await run.assert(assertionText)
       assert.deepEqual(requests.slice(before).filter(request => request.method !== 'GET'), [])
       const final = await run.finish()
-      const expectedVerdict = ['assert-click', 'assertion-ambiguous', 'assertion-throw', 'count-assertion-throw'].includes(mode) ? 'inconclusive'
-        : mode === 'mismatch' || mode === 'changed-expectation' || mode === 'assertion-mismatch' || mode === 'count-assertion-mismatch' ? 'failed' : 'passed'
+      const expectedVerdict = ['assert-click', 'assertion-ambiguous', 'assertion-throw', 'search-malformed-results'].includes(mode) ? 'inconclusive'
+        : mode === 'mismatch' || mode === 'changed-expectation' || mode === 'assertion-mismatch' || mode === 'search-multiple-results' ? 'failed' : 'passed'
       assert.equal(final.verdict, expectedVerdict)
       if (mode === 'mismatch' || mode === 'changed-expectation' || mode === 'assertion-mismatch') assert.equal(final.progress.mismatch?.expectationId, 'city')
-      if (mode === 'count-assertion-mismatch') assert.equal(final.progress.mismatch?.expectationId, 'single-result')
+      if (mode === 'count-assertion-mismatch') assert.equal(final.progress.mismatch, undefined,
+        'duplicating an unrelated detail heading cannot disprove the single search result')
+      if (mode === 'search-multiple-results') assert.equal(final.progress.mismatch?.expectationId, 'single-result')
+      if (mode === 'search-malformed-results') assert.equal(final.progress.mismatch, undefined)
       assert.equal(await fetch(detailUrl).then(response => response.text()), assigned)
     }
     const expectRegistered = mode !== 'outside' && mode !== 'extra-page' && !failDispatch
@@ -200,9 +211,9 @@ try {
     assert.equal(target.statistics.requests, mode === 'outside' || mode === 'extra-page' ? 0 : 1)
     assert.equal(target.statistics.consumed, mode === 'outside' || mode === 'extra-page' ? 0 : 1)
     const result = await fetch(origin + '/owners?lastName=Helmerwick', {redirect: 'manual'})
-    assert.equal(result.status, expectRegistered ? 302 : 200)
-    if (expectRegistered) assert.match(result.headers.get('location') ?? '', /^\/owners\/\d+$/)
-    else assert.match(await result.text(), /has not been found/)
+    assert.equal(result.status, expectRegistered && mode !== 'search-multiple-results' && mode !== 'search-malformed-results' ? 302 : 200)
+    if (expectRegistered && mode !== 'search-multiple-results' && mode !== 'search-malformed-results') assert.match(result.headers.get('location') ?? '', /^\/owners\/\d+$/)
+    if (!expectRegistered) assert.match(await result.text(), /has not been found/)
     assert.equal(workers, 0)
     assert.equal(sockets, 0)
     const events = await RunRecord.read(root, 'integration')

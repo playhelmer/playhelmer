@@ -23,6 +23,11 @@ test('replay key includes test identity and compatibility scope', () => {
 test('Playwright title path omits empty roots and the spec file title', () => {
   assert.deepEqual(replayTestPath(['', 'examples/petclinic/owner.spec.ts', 'direct navigation', 'register owner'],
     'examples/petclinic/owner.spec.ts'), ['direct navigation', 'register owner'])
+  const repeatedFileTitle = replayTestPath(['', 'owners', 'examples/petclinic/owner.spec.ts', 'register owner'],
+    'examples/petclinic/owner.spec.ts')
+  assert.deepEqual(repeatedFileTitle, ['owners', 'examples/petclinic/owner.spec.ts', 'register owner'])
+  assert.notEqual(createReplayKey({...scope, testPath: ['owners', 'examples/petclinic/owner.spec.ts', 'register owner']}),
+    createReplayKey({...scope, testPath: ['owners', 'register owner']}))
 })
 
 test('call text and test identity preserve normalization distinctions visible to Playwright', () => {
