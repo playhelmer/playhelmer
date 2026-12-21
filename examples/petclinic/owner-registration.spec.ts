@@ -13,6 +13,8 @@ for (const alternate of failureCase ? [false] : [false, true]) {
     test('register and verify an owner', async ({page, agent, existingPage, existingMarker}, testInfo) => {
       expect(existingPage).toBe(page)
       expect(existingMarker).toBe('host-fixture')
+      const writes: string[] = []
+      page.context().on('request', request => { if (request.method() === 'POST') writes.push(request.url()) })
       await page.goto('/owners/find')
       if (failureCase === 'observe-delay') {
         fixtureTrace.observationWaitStarted = false
@@ -37,13 +39,17 @@ for (const alternate of failureCase ? [false] : [false, true]) {
         return
       }
       await agent.act(registration)
+      if (failureCase === 'handoff-search' || failureCase === 'handoff-mismatch' || process.env.PLAYHELMER_HANDOFF_UI === '1') {
+        const label = failureCase === 'handoff-mismatch' ? 'OWNERS NEXT' : 'OWNERS SEARCH'
+        await page.locator('a[href="/owners/find"]').evaluate((link, text) => { link.textContent = text }, label)
+      }
       if (failureCase === 'environment') await page.context().newPage()
       if (failureCase === 'record-failure') {
         const root = resolve(process.env.PLAYHELMER_TEST_ARTIFACTS ?? '.playhelmer')
         await rm(join(root, 'runs', agent.progress.runId), {recursive: true})
       }
       await agent.act(search)
-      if (failureCase === 'mismatch') {
+      if (failureCase === 'mismatch' || failureCase === 'handoff-mismatch') {
         await page.getByRole('row', {name: /Sampletown/}).getByRole('cell').evaluate(cell => { cell.textContent = 'Mismatch' })
       }
       if (failureCase === 'swap-detail-values') {
@@ -60,6 +66,17 @@ for (const alternate of failureCase ? [false] : [false, true]) {
         })
       }
       if (process.env.PLAYHELMER_CONTROLLED_ENCORE) await agent.assert(unique)
+      if (failureCase === 'mismatch' || failureCase === 'handoff-mismatch') {
+        await expect(agent.assert(details)).rejects.toThrow()
+        const result = await agent.finish()
+        expect(result.verdict).toBe('failed')
+        expect(result.progress.mismatch).toBeDefined()
+        if (failureCase === 'handoff-mismatch') {
+          expect(result.progress.recoveries).toHaveLength(1)
+          expect(writes).toHaveLength(1)
+        }
+        return
+      }
       if (failureCase !== 'missing') await agent.assert(details)
       if (process.env.PLAYHELMER_CONTROLLED_ENCORE) {
         const result = await agent.finish()
@@ -71,6 +88,14 @@ for (const alternate of failureCase ? [false] : [false, true]) {
           expect(result.replay).toMatchObject({path: 'encore', status: 'verified', callsReplayed: 4})
         }
         console.log('controlled Encore', JSON.stringify(result.replay))
+      }
+      if (failureCase === 'handoff-search' || failureCase === 'partial-input-handoff') {
+        const result = await agent.finish()
+        expect(result.verdict).toBe('passed')
+        expect(result.progress.recoveries).toHaveLength(1)
+        expect(result.progress.stop).toBeUndefined()
+        expect(writes).toHaveLength(1)
+        expect(result.progress.recoveries?.[0]?.decision).toBe('continue')
       }
     })
   })

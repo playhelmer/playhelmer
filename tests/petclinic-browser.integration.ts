@@ -91,6 +91,7 @@ try {
     if (mode === 'assert-click') choices.details = [{role: 'link', name: 'FIND OWNERS'}]
     let pending: BrowserProposal | undefined
     let submission: {attempt: OperationAttempt; progress: RunProgress} | undefined
+    let recovered = false
     const run: RunExecution = new RunExecution('integration', {
       prepareCall: (source, progress) => validateIntent(source, drafts[source.id - 1]!, progress),
       nextOperation: async step => {
@@ -99,11 +100,23 @@ try {
           pending = {action: 'verify-search', observationId: observation.id}
           return {ok: true, value: {id: observation.id, effect: 'read', observation: [observation.evidence]}}
         }
-        const choice = choices[step.id]?.[step.operations.length]
+        if (mode === 'partial-input-handoff' && step.id === 'register' && step.operations.length === 2 && !recovered) {
+          return {ok: false, error: {code: 'temporarily-unavailable', reason: 'UI changed during partial form entry'}}
+        }
+        if (mode === 'handoff-search' && step.id === 'search' && !recovered) {
+          return {ok: false, error: {code: 'search-route-changed', reason: 'The previous search navigation is no longer available'}}
+        }
+        let choice = choices[step.id]?.[step.operations.length]
+        if (mode === 'handoff-search' && step.id === 'search' && recovered && step.operations.length === 0) {
+          choice = {role: 'link', name: 'Owners Search'}
+        }
         if (!choice) return {ok: true, value: null}
         const observation = await target.observe()
         const candidate = observation.candidates.find(item => item.role === choice.role
           && (choice.role === 'row' ? item.name.startsWith(choice.name + ' ') : item.name.toLowerCase() === choice.name.toLowerCase()))
+        if (!candidate && mode === 'handoff-search' && step.id === 'search' && !recovered) {
+          return {ok: false, error: {code: 'locator-changed', reason: 'Saved search link is no longer present'}}
+        }
         assert.ok(candidate, `${choice.role} ${choice.name} at ${page.url()}`)
         const selection = {observationId: observation.id, candidateId: candidate.id}
         pending = choice.role === 'textbox' ? {...selection, action: 'fill', field: choice.field}
@@ -111,6 +124,19 @@ try {
           : {...selection, action: 'click'}
         return {ok: true, value: {id: observation.id, effect: step.id === 'register' && choice.role === 'button' ? 'write' : 'read',
           observation: [observation.evidence]}}
+      },
+      reconcile: async context => {
+        const reconciled = await target.reconcileSubmission()
+        if (reconciled.state === 'uncertain') return {mode: 'stop', reason: {code: 'submission-unconfirmed', reason: reconciled.reason}, evidence: reconciled.evidence}
+        if (mode === 'partial-input-handoff') {
+          assert.equal(await page.locator('input[name="firstName"]').inputValue(), owner.firstName,
+            'partially entered form value remains on the same Page across recovery')
+        }
+        if (mode === 'handoff-search') {
+          await page.locator('a[href="/owners/find"]').evaluate(link => { link.textContent = 'Owners Search' })
+        }
+        recovered = true
+        return {mode: 'continue', evidence: reconciled.evidence}
       },
       execute: (operation, attempt) => {
         const progress = run.progress
@@ -201,6 +227,11 @@ try {
       const expectedVerdict = ['assert-click', 'assertion-ambiguous', 'assertion-throw', 'count-assertion-throw', 'search-malformed-results'].includes(mode) ? 'inconclusive'
         : mode === 'mismatch' || mode === 'changed-expectation' || mode === 'assertion-mismatch' || mode === 'search-multiple-results' ? 'failed' : 'passed'
       assert.equal(final.verdict, expectedVerdict)
+      if (mode === 'handoff-search' || mode === 'partial-input-handoff') {
+        assert.equal(final.verdict, 'passed')
+        assert.equal(final.progress.recoveries?.length, 1)
+        assert.equal(final.progress.stop, undefined)
+      }
       if (mode === 'mismatch' || mode === 'changed-expectation' || mode === 'assertion-mismatch') assert.equal(final.progress.mismatch?.expectationId, 'city')
       if (mode === 'count-assertion-mismatch') assert.equal(final.progress.mismatch, undefined,
         'duplicating an unrelated detail heading cannot disprove the single search result')

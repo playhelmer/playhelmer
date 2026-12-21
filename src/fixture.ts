@@ -28,6 +28,8 @@ export function withEnvironmentGuard(target: ExecutionTarget, violation: () => s
     prepareCall: (source, progress) => target.prepareCall(source, progress),
     nextOperation: (step, progress) => target.nextOperation(step, progress),
     execute: (operation, attempt) => target.execute(operation, attempt),
+    reconcile: context => target.reconcile?.(context) ?? Promise.resolve({mode: 'stop',
+      reason: {code: 'reconciliation-unavailable', reason: 'The guarded target cannot reconcile this stop'}, evidence: []}),
     checkCoverage: progress => {
       const reason = violation()
       return reason ? {status: 'incomplete', gaps: [{requirementId: 'environment', reason}]} : target.checkCoverage(progress)
