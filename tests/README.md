@@ -142,6 +142,31 @@ Chromium の smoke が通常のコマンド実行コンテキストで上記 `/p
 
 RED 証跡では、新しい境界テストが `src/domain.ts` の Petclinic field union と `src/replay.ts` の Petclinic 固有参照・構文を検出した。Unicode回帰はNFC/NFDの異なる試験名が同じキーになって失敗し、候補版テストは `scope.formatVersion: 2` に対して candidate v1 を `hit` と誤認するのを検出した。PR head時点の `loadReplay` を一時モジュールとして実行した負例では、candidate 欠落と sourceResult 欠落の両方が `TypeError` を投げた。修正後は本文のCRLF/LFのみ等価、Unicode合成形の異なる本文・試験名・相対パスは別として扱う。欠落・破損したcandidate/sourceResultは例外ではなく `invalid-candidate` を返す。
 
-修正後の `npm run check`、`npm run test:unit`（14/14）、`git diff --check` は成功。既存の7つのPetclinic期待値パターン、誤値・部分値・誤出典・並べ替え・重複・余計な参照・他項目値の拒否、および独立期待値と他項目参照の混在を維持した。固定 Temurin JDK 17.0.21.1+2、Chromium Headless Shell 161.0.8219.4、Petclinic commit `3be767b4d6ebde5e331302c546d31a3e6884737c` で権限付きテスト実行コンテキストから `npm test` を実行し、4件 PASS、実モデル2件 SKIP。API key を unset しており実モデル要求数は0。これは標準ブラウザー統合の結果であり、3.5のEncore実再演は未実装・未検証。
+修正後の `npm run check`、`npm run test:unit`（14/14）、`git diff --check` は成功。既存の7つのPetclinic期待値パターン、誤値・部分値・誤出典・並べ替え・重複・余計な参照・他項目値の拒否、および独立期待値と他項目参照の混在を維持した。固定 Temurin JDK 17.0.21.1+2、Chromium Headless Shell 161.0.8219.4、Petclinic commit `3be767b4d6ebde5e331302c546d31a3e6884737c` で権限付きテスト実行コンテキストから `npm test` を実行し、4件 PASS、実モデル2件 SKIP。API key を unset しておりこのゲートの実モデル要求数は0。当時は3.5のEncore再演を含まない標準ブラウザー統合の結果だった。タスク3.5完了時点の追加実測は下記。
 
 独立レビューは4指摘の修正に重大な残りなしと判定した。共通コアが入力参照から期待値の意味を再計算しない点は設計上の責務境界であり、Petclinic target の契約検証と保存済み authoritative run に依存する。GitHub Actions とcombined statusは未設定のため、CI成功とは記録しない。
+
+## PR #17 マージ後の品質ゲート
+
+origin/develop を取得し、`fb623b14516e046d7b8397a3738422017e4ed91d` が現在の develop 先頭で、PR #17 の承認対象 HEAD `c966643bbdd2b07d127acbf4dc065753b037487c` の squash merge であることを確認した。検証はマージ後のこのコミット上で新たに実行した。
+
+- `npm run check`: 成功。
+- `npm run test:unit`: 14/14 成功。
+- `git diff --check`: 成功。
+- 固定 Node.js 24.22.3、Playwright 1.66.1 / Chromium Headless Shell 161.0.8219.4、Temurin JDK 17.0.21.1+2、Petclinic `3be767b4d6ebde5e331302c546d31a3e6884737c` を使った `npm test`: 4件 PASS、実モデル試験2件 SKIP。API key を無効化してこのゲートを実行したため、モデル要求は0件。Chromium は通常の制限付き実行で `/proc/self/maps` の権限エラーとなり、README記載の権限付き実行コンテキストで同じ設定・引数のまま再実行して成功した。
+
+固定 Petclinic JAR の準備では、Temurin 17 がシステムの proxy CA を信頼しないため Maven の依存取得に失敗した。JDK の信頼ストアを緩和せず、システム Java CA バンドルを参照する一時 Maven 設定で再実行し、固定コミットをビルドした。プロジェクトの起動条件、Playwright 設定、Chromium 引数、品質ゲートは変更していない。
+
+3.5 の申し送り: 保存契約を読み込む際は、対象側で初回実行と同じ意味検証を実施し、自然言語本文・根拠位置・対象固有の入力と期待値の対応を再確認する。共通コアによる保存コードと authoritative な出典 RunResult の構造照合だけでは意味妥当性の代わりにならない。
+
+## タスク 3.5 の Encore 統合
+
+基準 `origin/develop` は `fb623b14516e046d7b8397a3738422017e4ed91d`（PR #17 の squash merge）である。前セッションからのマージ後ゲートは同 SHA 上で新規に実行し、型検査・単体テスト14/14・差分検査・固定環境の標準ブラウザー試験4 PASSを確認済み（上記）。そのゲートでは API key を無効化し、実モデル試験2件は SKIP として成功扱いから分離した。
+
+対象が Encore の保存契約を読み込むたび、初回と同じ `validateIntent` による対象側の意味検証を行い、本文、引用範囲、入力参照、Petclinic 固有の期待値対応を照合する。保存された契約が本文から再構成した契約と一致しない場合、AI が無効なら判定不能で停止する。共通再演コアには Petclinic の意味解析を持ち込まず、標準 Playwright descriptor の `expect-count` と `expect-text` を扱う。
+
+固定 Node.js 24.22.3、Playwright 1.66.1 / Chromium Headless Shell 161.0.8219.4、Temurin 17.0.21.1+2、Petclinic commit `3be767b4d6ebde5e331302c546d31a3e6884737c` で実測した。Chromium の `/proc/self/maps` 制約に対しては、既存手順と同じ実行引数のまま権限付きコンテキストで起動した。Encore の公開 Reporter を有効にした実モデル初回試験は PASS、PlayHelmer 判定 `passed`、登録 POST 1件、`single-result` / `name` / `address` / `city` / `telephone` の5期待値がすべて対象契約に含まれた。モデル接続生成1回、API key 読取21回、モデル要求21回で、公開状態は `published` / `eligible-and-validated`。
+
+公開した同じケースを別の新規 Petclinic プロセス・H2 で再演した。再演は PASS、登録 POST 1件、期待値5件を照合し、モデル接続生成0回・API key 読取0回・モデル HTTP 要求0回だった。自然言語の後続期待値を変更したケースでは、先行する登録と `single-result` だけを再演し、登録1件を確認した後、旧候補の後続を使わず `inconclusive` で停止した。モデル接続生成0回・API key 読取0回・モデル要求0回。期待値を観測値に置き換える処理はない。
+
+タスク変更後の標準 `npm test` は4件 PASS、実モデル専用2件 SKIP。API key を unset して実行したため、この標準ゲートでのモデル要求は0件。別途実施した初回合格・公開・新規H2再演の記録は上記のとおり。最終 `npm run check`、`npm run test:unit`（14/14）、`git diff --check` は成功。独立レビューは blocking findings なしで APPROVE。レビューで見つかった古い未実装記述を本記録と整合させた。

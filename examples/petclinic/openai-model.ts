@@ -21,6 +21,8 @@ export type ModelEvent = Readonly<{
   outputTokens?: number
 }>
 export type ModelStatistics = Readonly<{
+  connectionCreations: number
+  apiKeyReads: number
   requests: number
   inputTokens: number
   cachedInputTokens: number
@@ -232,7 +234,7 @@ function extractOutput(body: unknown): {id?: string; status?: string; refusal: b
 /** Provider example. It performs one request per method call and never exposes browser tools to the model. */
 export function createOpenAIModel(options: OpenAIOptions = {}): PetclinicModel & {statistics(): ModelStatistics} {
   const failures: Record<ModelFailure, number> = {timeout: 0, aborted: 0, network: 0, http: 0, authentication: 0, configuration: 0, 'rate-limit': 0, budget: 0, refusal: 0, incomplete: 0, 'invalid-json': 0, 'invalid-output': 0}
-  let requests = 0; let inputTokens = 0; let cachedInputTokens = 0; let outputTokens = 0; let missingUsage = 0
+  let apiKeyReads = 0; let requests = 0; let inputTokens = 0; let cachedInputTokens = 0; let outputTokens = 0; let missingUsage = 0
   const proposalHistory = new Map<string, Array<{action: BrowserProposal['action']; field?: string}>>()
   const emit = (event: ModelEvent) => { try { options.onEvent?.(event) } catch { /* Evidence reporting must never expose response text or break the request. */ } }
   const request = async <T>(operation: ModelEvent['operation'], instructions: string, input: unknown,
@@ -247,6 +249,7 @@ export function createOpenAIModel(options: OpenAIOptions = {}): PetclinicModel &
       emit({kind: 'model-request', operation, model: modelName, classification: 'aborted'})
       throw new OpenAIModelError('aborted')
     }
+    apiKeyReads++
     const apiKey = options.apiKey?.() ?? process.env.OPENAI_API_KEY
     if (!apiKey) { failures.configuration++; emit({kind: 'model-request', operation, model: modelName, classification: 'configuration'}); throw new OpenAIModelError('configuration') }
     requests++
@@ -353,6 +356,6 @@ export function createOpenAIModel(options: OpenAIOptions = {}): PetclinicModel &
           return proposal
         })
     },
-    statistics: () => ({requests, inputTokens, cachedInputTokens, outputTokens, missingUsage, failures: {...failures}}),
+    statistics: () => ({connectionCreations: 1, apiKeyReads, requests, inputTokens, cachedInputTokens, outputTokens, missingUsage, failures: {...failures}}),
   }
 }

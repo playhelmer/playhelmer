@@ -141,12 +141,16 @@
   - _Boundary: 再演資産_
   - _Requirements: 2.2, 2.3, 3.2, 3.7, 4.3_
 
-- [ ] 3.5 統合として新しい H2 で標準コードによる再演を通す
-  - PR #16 の active revision 欠損修正を含む固定 JDK / Chromium / Petclinic の標準ブラウザー統合は、PR #17 の最新実装で `npm test` 4件 PASS、実モデル試験2件 SKIP として再確認した。これは Encore の実再演を含む 3.5 統合の代替ではない。
-  - 現行の再演 descriptor は Petclinic の `single-result` / `verify-search` 判定を表せない。検索結果一件の確認を標準 Playwright 操作へ対応付ける実装と統合検証は3.5で行い、このPRでは実装済みとして扱わない。
+- [x] 3.5 統合として新しい H2 で標準コードによる再演を通す
+  - 2026-12-21 に origin/develop の `fb623b14516e046d7b8397a3738422017e4ed91d`（PR #17 のマージコミット）を取得し、PR #17 の承認対象 HEAD `c966643bbdd2b07d127acbf4dc065753b037487c` とマージ内容を確認した。マージ後の `npm run check`、`npm run test:unit`（14/14）、`git diff --check`、固定 JDK 17 / Chromium / Petclinic の `npm test`（4 PASS、実モデル2 SKIP）が成功した。結果は [tests/README.md](../../../tests/README.md) に記録した。
+  - 保存契約を読み込む際は、コード・構造・出典 RunResult の照合だけで信頼せず、対象側で初回実行と同等の意味検証を行い、自然言語本文と凍結契約の対応を再確認すること。Petclinic 固有の意味検証は共通コアへ移さない。
+  - PR #17 マージ後の標準ブラウザー試験は4件 PASS、実モデル専用2件 SKIP。これは3.5の実モデル初回合格・Encore公開・新規H2再演とは分けて記録する。
+  - `single-result` は標準 Playwright の `expect-count`、詳細の照合は `expect-text` descriptor へ対応付け、初回実行の保存契約を対象側で意味検証してから再利用する。
   - 読み込んだコード片を現在の証拠と操作境界に結び付け、元の期待を再評価する。
   - キャッシュ利用時と AI 無効時のモデル接続生成・鍵読取・要求数を観測する。
   - 実モデルで初回合格後、Encore を保持して H2 を初期化し、同じ架空オーナーの登録一件と全項目の照合をモデル呼び出しゼロで確認できれば完了。
+  - 固定環境の実測: 初回は登録1件・期待値5件・モデル要求21件で `published`; 新規H2再演は登録1件・期待値5件・モデル接続生成/API key読取/モデル要求が全て0。期待値を変更した試験は再利用可能な先行部分のみ登録1件で実行し、モデル要求0で `inconclusive`。
+  - `npm run check`、`npm run test:unit`、`git diff --check`、固定環境の `npm test`（4 PASS / 実モデル専用2 SKIP）成功。独立レビューは blocking findings なしで APPROVE。詳細は [tests/README.md](../../../tests/README.md) の「タスク 3.5 の Encore 統合」。
   - _Boundary: シナリオ実行・再演資産・Petclinic 導入例の統合_
   - _Depends: 3.1, 3.2, 3.3, 3.4_
   - _Requirements: 1.3, 1.4, 2.1, 2.2, 2.3, 4.1, 4.4_

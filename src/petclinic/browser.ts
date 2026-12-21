@@ -308,6 +308,7 @@ export class PetclinicBrowser {
       if (allowed && proposal.action === 'verify-search') {
         allowed = !!plan?.expectations.includes('single-result') && !!this.#registeredUrl
           && this.#search?.detail === this.#registeredUrl && this.#page.url() === this.#registeredUrl
+          && await this.#page.getByRole('heading', {name: 'Owner Information', exact: true}).count() === 1
         if (!allowed) denialCode = 'search-not-confirmed'
       } else if (allowed) {
         allowed = !!located && await located.locator.isVisible()

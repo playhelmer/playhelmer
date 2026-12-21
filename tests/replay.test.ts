@@ -46,7 +46,7 @@ function passingRun(): { result: RunResult } {
 test('candidate requires a complete passing run and emits standard Playwright from finite descriptors', () => {
   const { result } = passingRun()
   const generated = createReplayCandidate(result)
-  assert.equal(generated.ok, true)
+  assert.equal(generated.ok, true, JSON.stringify(generated))
   if (!generated.ok) return
   assert.match(generated.value.code, /getByRole\("button".*\.click/)
   assert.match(generated.value.code, /\.fill\("Mira"/)
@@ -251,6 +251,30 @@ test('expect-text rejects candidates without a source-backed target expectation'
   const assertion = result.progress.calls[1]!
   Object.assign(assertion.contract!, {expectations: []})
   assert.equal(createReplayCandidate(result).ok, false)
+})
+
+test('expect-count is emitted as standard Playwright and is bound to a frozen source expectation', () => {
+  const {result} = passingRun()
+  const changed = structuredClone(result)
+  const call = changed.progress.calls[1]!
+  const step = call.steps[0]!
+  Object.assign(call.contract!, {expectations: [...call.contract!.expectations!, {
+    id: 'single-result', value: '1', span: {start: 0, end: call.source.text.length}, quote: call.source.text,
+  }], steps: call.contract!.steps.map((item, index) => index === 0
+    ? {...item, expectations: [...item.expectations, 'single-result']} : item)})
+  Object.assign(step, {expectations: [...step.expectations, {id: 'single-result', evidence: [{runId: result.progress.runId, id: 'assert'}]}],
+    operations: [...step.operations, {operation: {id: 'one-result', effect: 'read', replay: {
+    kind: 'expect-count', locator: {role: 'heading', name: 'Owner Information'}, expectationId: 'single-result', expectedCount: 1,
+  }}, attemptId: 5, startedAt: 5, state: 'confirmed', evidence: [{runId: result.progress.runId, id: 'count'}]}]})
+  const generated = createReplayCandidate(changed)
+  assert.equal(generated.ok, true, JSON.stringify(generated))
+  if (generated.ok) assert.match(generated.value.code, /\.toHaveCount\(1/)
+
+  const wrong = structuredClone(changed)
+  Object.assign(wrong.progress.calls[1]!.steps[0]!.operations.at(-1)!.operation, {replay: {
+    kind: 'expect-count', locator: {role: 'heading', name: 'Owner Information'}, expectationId: 'single-result', expectedCount: 2,
+  }})
+  assert.equal(createReplayCandidate(wrong).ok, false)
 })
 
 test('expect-text accepts a target-frozen value backed by ordered input references', () => {

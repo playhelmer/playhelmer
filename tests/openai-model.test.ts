@@ -44,7 +44,7 @@ test('key access is lazy; requests are structured and usage is counted', async (
   assert.equal(interpreted.call.id, source.id)
   assert.match(String(sent?.instructions), /UTF-16 code-unit offsets/)
   assert.match(String(sent?.instructions), /firstName, lastName, address, city, telephone/)
-  assert.deepEqual(model.statistics(), {requests: 1, inputTokens: 12, cachedInputTokens: 3, outputTokens: 5, missingUsage: 0,
+  assert.deepEqual(model.statistics(), {connectionCreations: 1, apiKeyReads: 1, requests: 1, inputTokens: 12, cachedInputTokens: 3, outputTokens: 5, missingUsage: 0,
     failures: {timeout: 0, aborted: 0, network: 0, http: 0, authentication: 0, configuration: 0, 'rate-limit': 0, budget: 0, refusal: 0, incomplete: 0, 'invalid-json': 0, 'invalid-output': 0}})
   assert.equal(events.length, 1)
 })

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canReuseOperation, createReplayKey, planReplayCalls, planReplayOperations, type ReplayCallFingerprint, type ReplayOperationFingerprint, type ReplayScope } from '../src/replay-cache.ts'
+import { canReuseOperation, createReplayKey, planReplayCalls, planReplayOperations, replayTestPath, type ReplayCallFingerprint, type ReplayOperationFingerprint, type ReplayScope } from '../src/replay-cache.ts'
 
 const scope: ReplayScope = {
   tenant: 'clinic-demo', project: 'chromium', specPath: 'examples/petclinic/owner.spec.ts',
@@ -17,6 +17,11 @@ test('replay key includes test identity and compatibility scope', () => {
   assert.notEqual(createReplayKey(scope), createReplayKey({...scope, project: 'firefox'}))
   assert.notEqual(createReplayKey(scope), createReplayKey({...scope, testPath: ['register and verify']}))
   assert.notEqual(createReplayKey(scope), createReplayKey({...scope, environmentProfile: 'different-h2'}))
+})
+
+test('Playwright title path omits empty roots and the spec file title', () => {
+  assert.deepEqual(replayTestPath(['', 'examples/petclinic/owner.spec.ts', 'direct navigation', 'register owner'],
+    'examples/petclinic/owner.spec.ts'), ['direct navigation', 'register owner'])
 })
 
 test('call text and test identity preserve normalization distinctions visible to Playwright', () => {

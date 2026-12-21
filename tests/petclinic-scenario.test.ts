@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { validateIntent, checkCoverage } from '../src/petclinic/scenario.ts'
+import { validateIntent, validateFrozenContract, checkCoverage } from '../src/petclinic/scenario.ts'
 import type { IntentDraft } from '../src/petclinic/scenario.ts'
 import type { CallProgress, CallSource, RunProgress, OperationOutcome } from '../src/domain.ts'
 
@@ -309,6 +309,7 @@ test('all four detail fields can be asserted in a single instruction', () => {
   if (result.ok) {
     assert.deepEqual(result.value.steps.at(-1)?.expectations, ['name', 'address', 'city', 'telephone'])
     assert.deepEqual(result.value.expectations, [
+      {id: 'single-result', value: '1', span: {start: 0, end: '検索結果は一件で'.length}, quote: '検索結果は一件で'},
       {id: 'name', value: 'Mina Helmerwick', span: {start: text.indexOf('詳細'), end: text.length - 1}, quote: '詳細の氏名、住所、市、電話番号が登録時の入力に一致する',
         inputRefs: [{callId: 1, inputId: 'firstName'}, {callId: 1, inputId: 'lastName'}]},
       {id: 'address', value: '42 Test Lane', span: {start: text.indexOf('詳細'), end: text.length - 1}, quote: '詳細の氏名、住所、市、電話番号が登録時の入力に一致する',
@@ -451,4 +452,14 @@ test('rejects an expected value with missing, altered, or unrelated source prove
   assert.equal(validateIntent(source(3, 'assert', text), oldInputFallback, progress(calls)).ok, false)
   assert.equal(validateIntent(source(3, 'assert', text), {...proposal, expectedValues: [{...proposal.expectedValues![0]!, quote: 'Sampletown'}]}, progress(calls)).ok, false)
   assert.equal(validateIntent(source(3, 'assert', text), {...proposal, expectedValues: [{...proposal.expectedValues![0]!, field: 'address' as 'city'}]}, progress(calls)).ok, false)
+})
+
+test('revalidates a saved Petclinic contract against its source with first-run meaning rules', () => {
+  const calls: CallProgress[] = [completed(source(1, 'act', reg), draftReg, [])]
+  const saved = calls[0]!.contract!
+  assert.equal(validateFrozenContract(calls[0]!.source, saved, progress([])).ok, true)
+
+  const altered = structuredClone(saved)
+  Object.assign(altered.inputs!.find(input => input.id === 'city')!, {value: 'Newtown'})
+  assert.equal(validateFrozenContract(calls[0]!.source, altered, progress([])).ok, false)
 })

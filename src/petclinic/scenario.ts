@@ -164,6 +164,10 @@ export function validateIntent(source: CallSource, draft: IntentDraft, progress:
     expectedIds.add(expected.id)
   }
   const frozenExpectations: ContractExpectation[] = local.flatMap(predicate => {
+    if (predicate === 'unique') {
+      const instruction = draft.instructions.find(item => item.predicate === predicate)!
+      return [{id: 'single-result', value: '1', span: {...instruction.span}, quote: instruction.quote}]
+    }
     if (!details.has(predicate)) return []
     const instruction = draft.instructions.find(item => item.predicate === predicate)!
     return stepFor[predicate].expectations.map(id => {
@@ -187,6 +191,33 @@ export function validateIntent(source: CallSource, draft: IntentDraft, progress:
 
   return {ok: true, value: freezeContract({instructions, inputs, ...(frozenExpectations.length ? {expectations: frozenExpectations.map(value => ({...value, span: {...value.span}}))} : {}),
     steps: planned.map(predicate => structuredClone(stepFor[predicate]))})}
+}
+
+/** Rebuild and compare a persisted target contract using the same source-meaning rules as a first run. */
+export function validateFrozenContract(source: CallSource, contract: RunContract, progress: RunProgress): Result<RunContract, Stop> {
+  if (!contract || !Array.isArray(contract.instructions) || !Array.isArray(contract.steps)) {
+    return invalid('Saved contract is missing or malformed')
+  }
+  const instructions: IntentDraft['instructions'][number][] = []
+  for (const instruction of contract.instructions) {
+    let predicate: string
+    if (instruction.stepIds.length === 2 && instruction.stepIds[0] === 'absence' && instruction.stepIds[1] === 'register') {
+      predicate = 'register'
+    } else if (instruction.stepIds.length === 1) {
+      predicate = instruction.stepIds[0]!
+    } else {
+      return invalid('Saved contract contains an unsupported target step mapping')
+    }
+    instructions.push({predicate, quote: instruction.quote, span: instruction.span, inputRefs: instruction.inputRefs ?? []})
+  }
+  const expectedValues: TargetExpectationDraft[] = (contract.expectations ?? [])
+    .filter(item => item.id === 'city' && item.inputRefs === undefined)
+    .map(item => ({id: item.id, field: 'city', value: item.value, span: item.span, quote: item.quote}))
+  const checked = validateIntent(source, {unsupported: [], inputs: contract.inputs ?? [], instructions,
+    ...(expectedValues.length ? {expectedValues} : {})}, progress)
+  if (!checked.ok) return checked
+  if (!isDeepStrictEqual(checked.value, contract)) return invalid('Saved contract does not match the source-derived Petclinic meaning')
+  return checked
 }
 
 function freezeContract(contract: RunContract): RunContract {
@@ -225,16 +256,8 @@ export function checkCoverage(progress: RunProgress): CoverageResult {
     if (!isDeepStrictEqual(contract.steps.map(step => step.id), call.steps.map(step => step.id))) {
       gaps.push({requirementId: 'sequence', reason: 'Call progress does not match its contract', callId: call.source.id})
     }
-    const independentExpectedValues: TargetExpectationDraft[] = (contract.expectations ?? [])
-      .filter(item => item.id === 'city' && item.inputRefs === undefined)
-      .map(item => ({id: item.id, field: 'city', value: item.value, span: item.span, quote: item.quote}))
-    const draft: IntentDraft = {unsupported: [], inputs: contract.inputs ?? [],
-      ...(independentExpectedValues.length ? {expectedValues: independentExpectedValues} : {}), instructions: contract.instructions.map(item => ({
-      predicate: item.stepIds.length === 2 && item.stepIds[0] === 'absence' && item.stepIds[1] === 'register'
-        ? 'register' : item.stepIds.length === 1 ? item.stepIds[0]! : '', quote: item.quote, span: item.span, inputRefs: item.inputRefs ?? [],
-    }))}
-    const checked = validateIntent(call.source, draft, progress)
-    if (!checked.ok || !isDeepStrictEqual(checked.value, contract)) {
+    const checked = validateFrozenContract(call.source, contract, progress)
+    if (!checked.ok) {
       gaps.push({requirementId: 'contract', reason: 'Source contract no longer validates', callId: call.source.id})
     }
   }

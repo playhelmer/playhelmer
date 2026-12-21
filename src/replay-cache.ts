@@ -29,6 +29,13 @@ function canonicalPath(path: string): string {
   return path.replaceAll('\\', '/').replace(/^\.\//, '')
 }
 
+/** Removes Playwright's empty root and file-title entries from the suite identity. */
+export function replayTestPath(titlePath: readonly string[], specPath: string): readonly string[] {
+  if (!Array.isArray(titlePath) || typeof specPath !== 'string') throw new TypeError('Invalid Playwright test path')
+  const file = canonicalPath(specPath)
+  return titlePath.filter(item => typeof item === 'string' && item.trim().length > 0 && canonicalPath(item) !== file)
+}
+
 function validString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }

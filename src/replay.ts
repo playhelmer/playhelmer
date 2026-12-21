@@ -133,7 +133,7 @@ function isValidContract(source: CallProgress['source'], contract: RunContract):
 
 function validateAction(action: ReplayAction, operation: OperationProgress, callId: number, calls: readonly CallProgress[], step: StepProgress): boolean {
   if (!action || typeof action !== 'object' || !action.locator || !exactKeys(action.locator, ['role', 'name']) || !safeName(action.locator.name)
-    || !['button', 'link', 'textbox', 'row', 'heading'].includes(action.locator.role)) return false
+    || !['button', 'link', 'textbox', 'row', 'heading', 'cell'].includes(action.locator.role)) return false
   if (action.kind === 'click') return exactKeys(action, ['kind', 'locator'])
     && (operation.operation.effect === 'read' || operation.operation.effect === 'write')
   if (action.kind === 'fill') return exactKeys(action, ['kind', 'locator', 'inputRef'])
@@ -156,6 +156,13 @@ function validateAction(action: ReplayAction, operation: OperationProgress, call
       && safeName(action.expected) && !!frozenExpectation && frozenExpectation.value === action.expected
     return valid
   }
+  if (action.kind === 'expect-count') {
+    const frozenExpectation = calls[callId - 1]?.contract?.expectations?.find(item => item.id === action.expectationId)
+    return exactKeys(action, ['kind', 'locator', 'expectationId', 'expectedCount'])
+      && operation.operation.effect === 'read' && step.expectations.some(item => item.id === action.expectationId)
+      && Number.isSafeInteger(action.expectedCount) && action.expectedCount >= 0
+      && frozenExpectation?.value === String(action.expectedCount)
+  }
   return false
 }
 
@@ -174,7 +181,8 @@ function renderAction(action: ReplayAction, calls: readonly CallProgress[]): str
     const input = inputFor(calls, action.inputRef)!
     return `await ${locator}.fill(${JSON.stringify(String(input.value))}, { timeout: operationTimeoutMs });`
   }
-  return `await expect(${locator}).toHaveText(${JSON.stringify(action.expected)}, { timeout: operationTimeoutMs });`
+  if (action.kind === 'expect-text') return `await expect(${locator}).toHaveText(${JSON.stringify(action.expected)}, { timeout: operationTimeoutMs });`
+  return `await expect(${locator}).toHaveCount(${action.expectedCount}, { timeout: operationTimeoutMs });`
 }
 
 function generateCode(calls: readonly CallProgress[], operations: readonly ReplayOperationSource[]): string {
@@ -244,7 +252,7 @@ export function createReplayCandidate(result: RunResult): ReplayResult<ReplayCan
     const operation = step.operations.find(item => item.attemptId === source.attemptId)!
     if (operation.operation.id !== source.operationId || operation.operation.effect !== source.effect
       || !validateAction(source.action, operation, source.callId, calls, step)
-      || call.source.kind === 'assert' && source.action.kind !== 'expect-text') {
+      || call.source.kind === 'assert' && source.action.kind !== 'expect-text' && source.action.kind !== 'expect-count') {
       return failure('invalid-action', 'A replay descriptor does not match the confirmed operation and frozen contract')
     }
   }
@@ -253,7 +261,7 @@ export function createReplayCandidate(result: RunResult): ReplayResult<ReplayCan
       const planned = call.contract!.steps.find(item => item.id === step.id)!
       for (const expectationId of planned.expectations) {
         if (!ordered.some(op => op.callId === call.source.id && op.stepId === step.id
-          && op.action.kind === 'expect-text' && op.action.expectationId === expectationId)) {
+          && (op.action.kind === 'expect-text' || op.action.kind === 'expect-count') && op.action.expectationId === expectationId)) {
           return failure('incomplete-map', 'Every frozen expectation needs a native Playwright assertion')
         }
       }
@@ -364,8 +372,8 @@ export function validateReplayCandidate(value: unknown, sourceResult: RunResult)
       const operation = step.operations.find(item => item.operation.id === op.operationId && item.attemptId === op.attemptId)!
       if (!corresponding || !validateAction(op.action, operation, op.callId, callSources.map((source, index) => ({source, state: 'completed' as const, contract: candidateCalls[index]!.contract, steps: calls[index]!.steps})), step)
         || !isDeepStrictEqual(operation.operation.replay, op.action)
-        || call.source.kind === 'assert' && op.action.kind !== 'expect-text') return failure('invalid-action', 'Stored replay action is invalid')
-      if (op.action.kind === 'expect-text' && !corresponding.expectations.includes(op.action.expectationId)) {
+        || call.source.kind === 'assert' && op.action.kind !== 'expect-text' && op.action.kind !== 'expect-count') return failure('invalid-action', 'Stored replay action is invalid')
+      if ((op.action.kind === 'expect-text' || op.action.kind === 'expect-count') && !corresponding.expectations.includes(op.action.expectationId)) {
         return failure('invalid-action', 'Stored expectation is not present in its frozen step')
       }
     }
@@ -390,7 +398,7 @@ export function validateReplayCandidate(value: unknown, sourceResult: RunResult)
       for (const step of call.contract.steps) {
         const actual = candidateOperations.filter(op => op.callId === callIndex + 1 && op.stepId === step.id)
         for (const expectationId of step.expectations) {
-          if (!actual.some(op => op.action.kind === 'expect-text' && op.action.expectationId === expectationId)) {
+          if (!actual.some(op => (op.action.kind === 'expect-text' || op.action.kind === 'expect-count') && op.action.expectationId === expectationId)) {
             return failure('incomplete-map', 'A frozen expectation is not represented by native code')
           }
         }

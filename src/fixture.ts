@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { test as base } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import type { ExecutionTarget, RunProgress } from './domain.ts'
+import type { RunResult } from './domain.ts'
 import { RunAgent } from './agent.ts'
 import { LogicalRunRecord, RunRecord } from './evidence.ts'
 
@@ -10,11 +11,14 @@ export type AgentSetup = {
   artifactRoot: string
   durationMs?: number
   reportMs?: number
+  /** Test-harness expectation for a deliberately exercised non-pass outcome. */
+  expectedVerdict?: RunResult['verdict']
   createTarget(page: Page, record: LogicalRunRecord, progress: () => RunProgress, deadlineReached: () => boolean): Promise<{
     target: ExecutionTarget
     /** 呼び出し直後に新規操作と送信許可を閉じる。 */
     close(): Promise<void>
     violation(): string | undefined
+    statistics?(): Readonly<Record<string, number>>
   }>
 }
 
@@ -65,7 +69,10 @@ export const test = base.extend<Fixtures>({
       const result = await agent.finish()
       await testInfo.attach('playhelmer-result', {body: Buffer.from(JSON.stringify({result, evidence: agent.resultEvidence})), contentType: 'application/json'})
       testInfo.annotations.push({type: 'playhelmer', description: result.verdict})
-      if (result.verdict !== 'passed') throw Error('PlayHelmer verdict: ' + result.verdict)
+      if (session.statistics) await testInfo.attach('playhelmer-target-metrics', {
+        body: Buffer.from(JSON.stringify(session.statistics())), contentType: 'application/json',
+      })
+      if (result.verdict !== (agentSetup.expectedVerdict ?? 'passed')) throw Error('PlayHelmer verdict: ' + result.verdict)
     }
   },
 })

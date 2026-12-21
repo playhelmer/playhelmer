@@ -4,6 +4,7 @@ import type { FullConfig, Reporter, Suite, TestCase, TestResult } from '@playwri
 import { LogicalRunRecord, RunRecord } from './evidence.ts'
 import { createReplayCandidate, StagedReplayStore } from './replay.ts'
 import { ReplayPublisher, replayPublicationKey } from './replay-publisher.ts'
+import { replayTestPath } from './replay-cache.ts'
 import type { PublicationBasis, ReplayPublicationScope } from './replay-publisher.ts'
 import type { RunResult } from './domain.ts'
 
@@ -80,11 +81,11 @@ export default class ReplayReporter implements Reporter {
         console.error(`PlayHelmer publication skipped for ${test.title}: saved result does not match the authoritative attachment`)
         continue
       }
-      const project = test.parent.project()?.name ?? ''
+      const project = test.parent.project()?.name || 'default'
+      const specPath = relative(this.#config.rootDir, test.location.file).replaceAll('\\', '/')
       const scope: ReplayPublicationScope = {
         tenant: this.#options.tenant, project,
-        specPath: relative(this.#config.rootDir, test.location.file).replaceAll('\\', '/'),
-        testPath: test.titlePath(), environmentProfile: this.#options.environmentProfile,
+        specPath, testPath: replayTestPath(test.titlePath(), specPath), environmentProfile: this.#options.environmentProfile,
         formatVersion: 1, targetVersion: this.#options.targetVersion,
       }
       const candidateResult = createReplayCandidate(saved)

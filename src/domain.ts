@@ -49,12 +49,13 @@ export type Operation = Readonly<{
   replay?: ReplayDescriptor
 }>
 
-export type ReplayLocator = Readonly<{ role: 'button' | 'link' | 'textbox' | 'row' | 'heading'; name: string }>
+export type ReplayLocator = Readonly<{ role: 'button' | 'link' | 'textbox' | 'row' | 'heading' | 'cell'; name: string }>
 /** Finite, target-validated data for fixed Playwright templates. Never executable source code. */
 export type ReplayDescriptor = Readonly<
   | { kind: 'click'; locator: ReplayLocator }
   | { kind: 'fill'; locator: ReplayLocator; inputRef: InputReference }
   | { kind: 'expect-text'; locator: ReplayLocator; expectationId: string; expected: string }
+  | { kind: 'expect-count'; locator: ReplayLocator; expectationId: string; expectedCount: number }
 >
 
 export type OperationLocation = Readonly<{
