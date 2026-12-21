@@ -56,9 +56,10 @@ export function controlledModel(alternate: boolean, onProposal: () => void = () 
         throw Error('injected UI route stop before search navigation')
       }
       let choice = choices[step.id]?.[step.operations.length]
-      if (['handoff-search', 'handoff-mismatch'].includes(process.env.PLAYHELMER_FIXTURE_CASE ?? '') && step.id === 'search'
-        && step.operations.length === 0 && !!progress.recoveries?.length) {
-        choice = {role: 'link', name: process.env.PLAYHELMER_FIXTURE_CASE === 'handoff-mismatch' ? 'Owners Next' : 'Owners Search'}
+      if (['handoff-search', 'handoff-mismatch', 'handoff-recovery'].includes(process.env.PLAYHELMER_FIXTURE_CASE ?? '') && step.id === 'search'
+        && step.operations.length === 0 && (process.env.PLAYHELMER_FIXTURE_CASE === 'handoff-recovery' || !!progress.recoveries?.length)) {
+        choice = {role: 'link', name: process.env.PLAYHELMER_FIXTURE_CASE === 'handoff-mismatch'
+          || process.env.PLAYHELMER_FIXTURE_CASE === 'handoff-recovery' ? 'Owners Next' : 'Owners Search'}
       }
       if (!choice) return null
       const candidate = observation.candidates.find(item => item.role === choice.role

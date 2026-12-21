@@ -280,3 +280,15 @@ PLAYHELMER_CONTROLLED_ENCORE=replay npx playwright test examples/petclinic/owner
 独立レビュー: **APPROVE、blocking findings なし**。復旧操作IDの再演整合、元期待値を保持した不合格、停止証跡と旧版保持を確認した。
 
 最終品質ゲート: `npm run check` PASS、`npm run test:unit` 14/14 PASS、固定構成 `npm test` 4 PASS / 実モデル専用2 SKIP、`git diff --check` PASS。最終コードで `handoff-search` と `partial-input-handoff` の固定 Petclinic/Chromium fixture は各3 PASS / 実モデル専用2 SKIP。SKIP は成功として数えていない。グループ5は未着手。
+
+### P1 レビュー修正: AI 引き継ぎで保存済みコードを無効化
+
+レビュー指摘は妥当だった。保存済み locator / expectation が現在の観測にない時、`action` は AI 提案向けに破棄されていたが、保存関数を指す `replayIndex` が残っていた。そのままAI提案の `execute` に渡ると新しい操作と古い関数が結び付き得る。AIへ切り替える箇所で `replayIndex` も必ず `undefined` にする。
+
+回帰は次の3回の固定環境試験で確認した。初回に検索リンク `OWNERS SEARCH` を含むEncoreを公開（run `cd156abc-61d8-43db-9919-f1d1ae0a8447`）。公開済みEncoreがある状態でリンクを `OWNERS NEXT` に変更し、旧locatorが使えないため同一PageでAIへ引き継いだ。新しい検索クリック操作は AI descriptor `OWNERS NEXT`、状態 `confirmed`、現在runに属する observation/evidence を保持し、Encoreの `operationsReplayed` は引継ぎ前の9件だけだった。登録 POST は1件で元の5期待値をすべて検証（run `b0120f88-51ee-48b4-93f3-d9c558a274b6`）。新しいAI提案に旧保存関数が紐づいていないことを確認するため、`replayIndex` クリアを一時的に外したRED実行では検索操作が判定不能で失敗し、復元後の実行ではPASSした。復旧版revision `56a7ff1229f9146ae8d5f072a101928713771b8296d3529c09e1422f92b2d7d5` を公開。新規H2再演は `encore / verified`、4 calls・17 operations、モデル提案0件（run `127cb8eb-5c3e-4f4d-8ff0-cdb1e2bf0cca`）。
+
+この回帰では実モデル専用2試験は SKIP（成功には算入しない）。`read-only` disposition は現在の Petclinic target で使っていない。将来 target が返す前に、execution core に read-only 継続中の書き込み拒否を必須実装とする。
+
+P1追補後の品質ゲートは `npm run check` PASS、`npm run test:unit` 14/14 PASS、固定標準ブラウザーゲート4 PASS / 実モデル専用2 SKIP、`git diff --check` PASS。P1回帰の固定runnerは修正版3 PASS / 実モデル専用2 SKIP。resetを外したREDは `Proposal budget exhausted` と `inconclusive` で失敗し、resetを戻した同じ公開Encoreからの実行ではAI提案を確認してPASSした。
+
+P1追補の独立レビュー: **APPROVE、blocking findings なし**。reviewerは、公開Encore中の旧locator欠落から即時AI提案へ移ること、登録1件、5期待値、9件だけの旧operation再利用、current-runのoperation/evidence、新規H2の17操作・AI提案ゼロ再演を確認した。

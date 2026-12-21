@@ -263,6 +263,7 @@ export async function createPetclinicTarget(page: Page, record: Pick<LogicalRunR
         if (!proposal && replay && model) {
           usedModel = true
           action = undefined
+          replayIndex = undefined
           proposal = await model.propose(step, observation, current, modelController.signal)
         }
         if (!proposal) return {ok: true, value: null}

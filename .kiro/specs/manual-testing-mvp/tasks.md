@@ -197,6 +197,7 @@
   - 登録成否を安全に確認できない場合は、再送ゼロで判定不能になる。AI 無効時のキャッシュ欠落と再演停止は、それぞれモデル呼び出しゼロで判定不能になる。
   - 不合格、判定不能、強制停止の各試行で新規公開がなく、登録は重複せず、公開済みの旧版と、取得済みの停止証跡をそれぞれ保持できれば完了。
   - 復旧を含む制御初回を PASS として revision `b2f27ed47bfe36f7bcce4acdb7077e92426131cea7338e535b7ca4419a02006b` を公開。新しい H2 の再演では登録1件、5期待値、`encore / verified`、4 calls・17 operations、提案0件。停止した観測を挟んだ復旧からの候補が新規 H2 でも完全再利用できるよう、観測順で変わっていた操作IDを call・step の確定操作順へ安定化した。復旧後の市の期待値を意図的に不一致にした試行は `failed`、復旧履歴1件、登録1件で公開されず、既存active revision `ac39642ec0615d8b2e2d900f4fb7cb7dcac8be78282250d96ad4e4f98616982d` を保持。詳細は [tests/README.md](../../../tests/README.md#タスク-43-の検証)。
+  - 追加P1レビューでは、AI proposalへ切り替えた際の `replayIndex` 残存を確認。旧Encore locator `OWNERS SEARCH` を利用不能にして `OWNERS NEXT` をAIが提案する統合回帰を追加し、保存関数の再利用を止めた。AI操作は同一Pageで確認され、登録1件、元の全期待値、現在runのoperation/evidence参照を維持。復旧版Encoreを公開し、新規H2再演はモデル提案0で `verified`。詳細と新run/revision IDは tests README「P1 レビュー修正」を参照。
   - _Boundary: シナリオ実行・再演資産・replay-reporter の統合_
   - _Depends: 3.3, 3.5, 4.1, 4.2_
   - _Requirements: 2.2, 2.3, 3.1, 3.4, 3.6, 3.7, 4.2, 4.3, 4.5_

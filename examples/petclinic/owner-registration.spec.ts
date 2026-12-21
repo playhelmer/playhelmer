@@ -39,8 +39,11 @@ for (const alternate of failureCase ? [false] : [false, true]) {
         return
       }
       await agent.act(registration)
-      if (failureCase === 'handoff-search' || failureCase === 'handoff-mismatch' || process.env.PLAYHELMER_HANDOFF_UI === '1') {
-        const label = failureCase === 'handoff-mismatch' ? 'OWNERS NEXT' : 'OWNERS SEARCH'
+      if (failureCase === 'handoff-search' || failureCase === 'handoff-mismatch' || failureCase === 'handoff-recovery'
+        || failureCase === 'handoff-replay-next'
+        || process.env.PLAYHELMER_HANDOFF_UI === '1') {
+        const label = failureCase === 'handoff-mismatch' || failureCase === 'handoff-recovery' || failureCase === 'handoff-replay-next'
+          ? 'OWNERS NEXT' : 'OWNERS SEARCH'
         await page.locator('a[href="/owners/find"]').evaluate((link, text) => { link.textContent = text }, label)
       }
       if (failureCase === 'environment') await page.context().newPage()
@@ -96,6 +99,21 @@ for (const alternate of failureCase ? [false] : [false, true]) {
         expect(result.progress.stop).toBeUndefined()
         expect(writes).toHaveLength(1)
         expect(result.progress.recoveries?.[0]?.decision).toBe('continue')
+      }
+      if (failureCase === 'handoff-recovery') {
+        const result = await agent.finish()
+        const route = result.progress.calls[1]?.steps[0]?.operations[0]
+        expect(result.verdict).toBe('passed')
+        expect(result.progress.recoveries).toHaveLength(0)
+        expect(writes).toHaveLength(1)
+        expect(result.replay?.path).toBe('mixed')
+        expect(result.replay?.operationsReplayed).toBe(9)
+        expect(route?.state).toBe('confirmed')
+        expect(route?.operation.replay).toMatchObject({kind: 'click', locator: {role: 'link', name: 'OWNERS NEXT'}})
+        expect(route?.operation.observation?.length).toBeGreaterThan(0)
+        expect(route?.evidence.length).toBeGreaterThan(0)
+        expect([...(route?.operation.observation ?? []), ...(route?.evidence ?? [])]
+          .every(ref => ref.runId === result.progress.runId)).toBe(true)
       }
     })
   })
