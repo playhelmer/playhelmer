@@ -11,6 +11,8 @@ type Choice = {role: 'link' | 'button' | 'textbox' | 'row'; name: string; field?
 
 /** 制御可能な応答。経路は対象実装でなく試験側で選ぶ。 */
 export function controlledModel(alternate: boolean, onProposal: () => void = () => {}): PetclinicModel {
+  let injectedPartialStop = false
+  let injectedSearchStop = false
   const refs = Object.keys(owner).map(inputId => ({callId: 1, inputId}))
   const inputs = Object.entries(owner).map(([id, value]) => {
     const start = registration.indexOf(value)
@@ -40,10 +42,25 @@ export function controlledModel(alternate: boolean, onProposal: () => void = () 
       if (!draft || draft.instructions[0]?.quote !== source.text) throw Error('Unsupported source')
       return structuredClone(draft)
     },
-    async propose(step, observation) {
+    async propose(step, observation, progress) {
       onProposal()
       if (process.env.PLAYHELMER_FIXTURE_CASE === 'deadline') return new Promise(() => {})
-      const choice = choices[step.id]?.[step.operations.length]
+      if (process.env.PLAYHELMER_FIXTURE_CASE === 'partial-input-handoff' && step.id === 'register'
+        && step.operations.length === 1 && !progress.recoveries?.length && !injectedPartialStop) {
+        injectedPartialStop = true
+        throw Error('injected UI route stop after partial form entry')
+      }
+      if (['handoff-search', 'handoff-mismatch'].includes(process.env.PLAYHELMER_FIXTURE_CASE ?? '') && step.id === 'search'
+        && step.operations.length === 0 && !progress.recoveries?.length && !injectedSearchStop) {
+        injectedSearchStop = true
+        throw Error('injected UI route stop before search navigation')
+      }
+      let choice = choices[step.id]?.[step.operations.length]
+      if (['handoff-search', 'handoff-mismatch', 'handoff-recovery'].includes(process.env.PLAYHELMER_FIXTURE_CASE ?? '') && step.id === 'search'
+        && step.operations.length === 0 && (process.env.PLAYHELMER_FIXTURE_CASE === 'handoff-recovery' || !!progress.recoveries?.length)) {
+        choice = {role: 'link', name: process.env.PLAYHELMER_FIXTURE_CASE === 'handoff-mismatch'
+          || process.env.PLAYHELMER_FIXTURE_CASE === 'handoff-recovery' ? 'Owners Next' : 'Owners Search'}
+      }
       if (!choice) return null
       const candidate = observation.candidates.find(item => item.role === choice.role
         && (choice.role === 'row' ? item.name.startsWith(choice.name + ' ') : item.name.toLowerCase() === choice.name.toLowerCase()))

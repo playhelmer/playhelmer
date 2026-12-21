@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test'
 import { expect } from '@playwright/test'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import type { CallSource, ExecutionTarget, ReplayRunTrace, Result, RunProgress, StepProgress, Stop } from '../domain.ts'
+import type { CallSource, ExecutionTarget, OperationAttempt, RecoveryContext, RecoveryDecision, ReplayRunTrace, Result, RunProgress, StepProgress, Stop } from '../domain.ts'
 import type { ReplayDescriptor } from '../domain.ts'
 import type { LogicalRunRecord } from '../evidence.ts'
 import { loadReplayFunctions } from '../replay.ts'
@@ -133,6 +133,26 @@ export async function createPetclinicTarget(page: Page, record: Pick<LogicalRunR
     if (source.id > replayCandidate.calls.length) invalidateFrom(source.id, 'call-added')
   }
   const target: ExecutionTarget = {
+    async reconcile(context: RecoveryContext): Promise<RecoveryDecision> {
+      if (deadlineReached()) return {mode: 'stop', reason: {code: 'deadline', reason: 'Run deadline reached'}, evidence: []}
+      const call = context.progress.calls.at(-1)
+      const callId = context.attempt?.callId ?? call?.source.id
+      if (callId !== undefined) {
+        invalidateOperationsFrom(callId, 'replay-stopped-for-recovery')
+      }
+      const reconciled = await browser.reconcileSubmission()
+      if (reconciled.state === 'uncertain') {
+        return {mode: 'stop', reason: {code: 'submission-unconfirmed', reason: reconciled.reason}, evidence: reconciled.evidence}
+      }
+      if (reconciled.state === 'registered' && context.attempt?.stepId === 'register' && context.operation?.effect === 'write') {
+        const planned = call?.contract?.steps.find(step => step.id === context.attempt?.stepId)
+        if (!planned) return {mode: 'stop', reason: {code: 'registration-contract-missing', reason: 'The stopped registration has no source-backed contract'}, evidence: reconciled.evidence}
+        return {mode: 'continue', evidence: reconciled.evidence,
+          confirmedOutcome: {state: 'confirmed', evidence: reconciled.evidence, postconditions: planned.postconditions}}
+      }
+      if (!model) return {mode: 'stop', reason: {code: 'ai-disabled', reason: 'The stopped operation cannot continue without AI'}, evidence: reconciled.evidence}
+      return {mode: 'continue', evidence: reconciled.evidence}
+    },
     async prepareCall(source, current) {
       compareCurrentPrefix(source, current)
       const saved = replayCandidate?.calls[source.id - 1]
@@ -204,8 +224,10 @@ export async function createPetclinicTarget(page: Page, record: Pick<LogicalRunR
             } else if ('role' in locator) {
               candidate = observation.candidates.find(item => item.role === locator.role && item.name === locator.name)
             }
-            if (!candidate) return stop('Cached Playwright locator is not present in the current observation')
-            if (replay.kind === 'click') proposal = {action: 'click', candidateId: candidate.id, observationId: observation.id}
+            if (!candidate) {
+              invalidateOperationsFrom(call!.source.id, 'cached-locator-not-present')
+              if (!model) return stop('Cached Playwright locator is not present in the current observation')
+            } else if (replay.kind === 'click') proposal = {action: 'click', candidateId: candidate.id, observationId: observation.id}
             else proposal = {action: 'fill', candidateId: candidate.id, observationId: observation.id, field: replay.inputRef.inputId as keyof OwnerInput}
           } else if (replay.kind === 'expect-count' && replay.expectationId === 'single-result') {
             proposal = {action: 'verify-search', observationId: observation.id}
@@ -213,8 +235,10 @@ export async function createPetclinicTarget(page: Page, record: Pick<LogicalRunR
             const field = fieldForExpectation(replay.expectationId)
             const header = field ? headerForExpectation(field) : '\u0000'
             const candidate = observation.candidates.find(item => item.role === 'row' && item.name.startsWith(header + ' '))
-            if (!field || !candidate) return stop('Cached Playwright expectation is not present in the current observation')
-            proposal = {action: 'compare', candidateId: candidate.id, observationId: observation.id, field}
+            if (!field || !candidate) {
+              invalidateOperationsFrom(call!.source.id, 'cached-expectation-not-present')
+              if (!model) return stop('Cached Playwright expectation is not present in the current observation')
+            } else proposal = {action: 'compare', candidateId: candidate.id, observationId: observation.id, field}
           } else return stop('Cached Playwright descriptor is not supported by the Petclinic target')
         } else {
           if (!model) return stop('No model is available and no cached operation matches this step')
@@ -236,6 +260,12 @@ export async function createPetclinicTarget(page: Page, record: Pick<LogicalRunR
             proposal = await model.propose(step, observation, current, modelController.signal)
           }
         }
+        if (!proposal && replay && model) {
+          usedModel = true
+          action = undefined
+          replayIndex = undefined
+          proposal = await model.propose(step, observation, current, modelController.signal)
+        }
         if (!proposal) return {ok: true, value: null}
         const candidate = 'candidateId' in proposal ? observation.candidates.find(item => item.id === proposal.candidateId) : undefined
         const effect = proposal.action === 'click' && candidate?.role === 'button'
@@ -247,8 +277,9 @@ export async function createPetclinicTarget(page: Page, record: Pick<LogicalRunR
         }
         if (!action) action = descriptor
         if (!action) return stop(`Verified ${proposal.action} operation in step ${step.id} has no source-backed Playwright descriptor`)
-        pending.set(observation.id, {proposal, replay: action, ...(replayIndex === undefined ? {} : {replayIndex})})
-        return {ok: true, value: {id: observation.id, effect, observation: [observation.evidence], replay: action}}
+        const operationId = `${call!.source.id}:${step.id}:${step.operations.length + 1}`
+        pending.set(operationId, {proposal, replay: action, ...(replayIndex === undefined ? {} : {replayIndex})})
+        return {ok: true, value: {id: operationId, effect, observation: [observation.evidence], replay: action}}
       } catch { return stop('Could not obtain an operation proposal') }
     },
     async execute(operation, attempt) {
@@ -285,7 +316,8 @@ export async function createPetclinicTarget(page: Page, record: Pick<LogicalRunR
         ...(firstDifferenceCallId === undefined ? {} : {firstDifferenceCallId, differenceReason}) }
     },
   }
-  return {target, close: async () => { modelController.abort(); await browser.close() },
+  return {target, reconcile: () => browser.reconcileSubmission(),
+    close: async () => { modelController.abort(); await browser.close() },
     violation: () => browser.environmentViolation, statistics: () => browser.statistics}
 }
 

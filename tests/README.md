@@ -223,7 +223,7 @@ PR #18 は承認対象 HEAD `5891ec1c1bfdf0ea5d6c84edd6418169fe9dd047` が PR he
 - 同一revisionを使った新規H2再演: run `d22c8ae7-dd67-45c6-b508-3783a1d83e02` で登録1件、期待値5件を照合。詳細見出しを複製した状態でも検索証拠によるassertionを実行し、`encore / verified`、4 calls・17 operations。制御提案数は0で、モデル接続・API key読取・HTTP要求はいずれも0。
 - このマージ後実行では実モデル試験は標準ゲートでSKIPであり、別途の実モデル初回・再演の過去記録と混同しない。モデル出力の安定性は未評価のまま。
 
-グループ4の復旧機能（安全な送信結果確認、停止後のAI引継ぎ、復旧統合）は未着手で、タスク4.1以降に申し送る。
+この時点の記録はグループ4実装前の履歴である。後続のタスク4.1・4.2の実装と検証結果は本節以降に追記する。
 
 ### 操作間で検索応答証拠を渡す Encore
 
@@ -245,3 +245,50 @@ PLAYHELMER_CONTROLLED_ENCORE=replay npx playwright test examples/petclinic/owner
 実モデルの空キャッシュ試行は `passed`、登録1件・期待値5件で revision `80dd218939a1704d53cabcb21ed43d38dd84e47435a8e17899cdb9b3b432986d` を公開した。モデル接続生成1回、API key読取30回、HTTP要求30回。出典 run は `0e84fb68-a4b2-498a-aa38-1ecc0f0ff9b5`。新規 H2 で同一revisionを AI 利用可の設定で再演し、登録1件、期待値5件、接続生成・キー読取・HTTP要求各0回、`encore / verified`、4呼び出し・31操作を確認した。再演 run は `4682ad6e-a010-4fe6-bcd6-b47596dadb5a`。これは今回の実モデル一試行の結果であり、モデル応答の安定性は未評価。
 
 型検査と単体試験14ファイル、差分検査が成功した。固定環境の標準ブラウザーゲートは4 PASS、実モデル専用2 SKIP。固定ブラウザーの対象側回帰では見出し複製が合格、生成関数の障害注入が判定不能、有効な検索結果二件が不合格、tbody欠落が判定不能となった。
+
+## タスク 4.1 の検証
+
+`PetclinicBrowser.reconcileSubmission()` は送信許可を先に失効させ、実行中操作と登録 route handler の収束後にだけ状態を判定する。未消費の送信許可と要求なしを `not-dispatched`、相関する登録応答、または読み取り専用の姓検索後に一意の詳細画面で固定四項目が一致した状態を `registered` とする。送信記録の欠落、転送後の検索該当なし、詳細不一致、ページ喪失は再送可能な状態にせず `uncertain` とする。
+
+固定環境 Node.js 24.22.3、Playwright 1.66.1 / Chromium Headless Shell 161.0.8219.4（rev 1260）、Temurin 17.0.21.1+2、Petclinic `3be767b4d6ebde5e331302c546d31a3e6884737c` を使用した。`npm run check`、`npm run test:unit`（14/14）、通常 `petclinic-browser` 統合が成功。
+
+追加統合ケースは `CLINIC_BROWSER_CASE=before-dispatch-timeout` と `after-transfer-timeout`。前者は実フォームの `locator.click({timeout: 100})` を呼び、テストでボタンを非活性にして送信前にタイムアウトさせる。POST・許可消費・route.fetch は 0、`not-dispatched` と判定。後者は実フォームの `locator.click()` で POST を Petclinic まで転送し、サーバー応答後にテスト用 fault hook が応答を遅延・破棄する。Playwright 操作が期限切れとなった後、同じ Page で読み取り専用姓検索から一意の詳細へ遷移し、四項目を照合して `registered` と判定。POST・許可消費・route.fetch・サーバー応答は各1、ブラウザーへ登録応答は渡していない。同じ実行内の後続 `act` は停止済み run で拒否され、二度目の登録は発生しない。`storage-failure` は `dispatching` 記録失敗で転送を閉じ、読み取り検索で該当なしでも `uncertain` とし、未送信に推測しない。
+
+ブラウザー統合はいずれも `sh spikes/isolated.sh petclinic-browser` の既存ネットワーク名前空間と通信制限で実行した。Chromium の起動時権限には README 前掲の権限付き実行コンテキストを使い、Playwright 設定・引数は変更していない。応答遅延・破棄は送信後の timeout/reconciliation を再現するテスト専用hookであり、本番 target はhookを渡さない。dispatching記録失敗は別ケースで確認した。
+
+## タスク 4.2 の検証
+
+共通実行境界に `reconcile` の継続・読取専用継続・停止判断と、同一 run に属する回復証拠の履歴を追加した。操作停止時は停止状態と証拠を記録してから後続操作を選び直す。再調整が登録済みを確認した書き込みは、その証拠で後条件を確定して次へ進み、書き込みを再実行しない。実行中の期待値不一致は再調整に回さず、失敗を維持する。Petclinic target は停止時に古い Encore 操作 suffix を閉じ、AI が使える場合だけ現在観測に基づく提案へ切り替える。環境ガードもこの境界を転送する。
+
+固定環境は本 README の既定値（Node.js 24.22.3、Playwright 1.66.1 / Chromium Headless Shell 161.0.8219.4 rev 1260、Temurin JDK 17.0.21.1+2、Petclinic commit `3be767b4d6ebde5e331302c546d31a3e6884737c`）。試験は `OPENAI_API_KEY` を unset にし、新しい artifact root で実施した。Chromium の既知の起動制約には同じ固定構成のまま権限付き実行コンテキストを使った。
+
+- コア単体回帰: recoverable stop の後に同じ run を継続し、先行 stop と証拠を保持するケース、および読み取り証拠で登録を確定して書き込みを一度だけ行うケースが PASS。
+- `PLAYHELMER_FIXTURE_CASE=handoff-search`: 検索操作選択を停止させ、UI 表示を変更した後、最新画面から同一 Page で検索・詳細照合を継続。結果 PASS、復旧履歴1件（decision `continue`）、登録 POST 1件、元の入力と全4詳細期待を維持。
+- `PLAYHELMER_FIXTURE_CASE=partial-input-handoff`: 登録フォームの一部入力後に停止し、同じ Page と残っている入力から登録を完遂。結果 PASS、復旧履歴1件、登録 POST 1件、入力保持と全詳細期待を確認。
+- 両 fixture runner は Playwright 標準例・smoke を含め3 PASS、実モデル専用2 SKIP。SKIP は成功に数えず、API key を unset にして実行した。
+- 品質ゲート: `npm run check` PASS、`npm run test:unit` 14/14 PASS、固定標準 `npm test` 4 PASS / 実モデル専用2 SKIP、`git diff --check` PASS。タスク固有 fixture はそれぞれ標準例・smokeを含め3 PASS / 実モデル専用2 SKIP。
+- 独立レビュー: **APPROVE、blocking findings なし**。指摘された未実行時の `usedModel` 早期設定を除き、モデル利用実績のみで再演経路を記録するよう修正してから再確認した。残る制約は `read-only` を返す target がまだなく、Petclinic target は `continue` または `stop` のみを返すこと。将来 `read-only` を使用する target を追加する際は、実行コアで書き込みを拒む制約を加える必要がある。
+
+## タスク 4.3 の検証
+
+制御応答の空キャッシュ実行で、登録後の検索経路変更を復旧し、登録1件と検索・一意性・詳細4項目の期待をすべて検証した。recovery と古い操作 suffix の無効化を含む Encore revision `b2f27ed47bfe36f7bcce4acdb7077e92426131cea7338e535b7ca4419a02006b` を公開（source run `f35d054a-ae7f-40b1-a16e-3df25a02d2fa`）。
+
+同一資産を新規 Petclinic/H2 で再演し、一件登録、5期待値、4 calls・17 operations、`encore / verified`、モデル提案0件を確認した（replay run `3887afda-002e-4a2b-be76-4cf22a19ff44`）。`OPENAI_API_KEY` は unset、replay target にモデルを渡していない。recovery を挟んだ後の操作IDを確定操作順から安定生成することで、新規 H2 の operation fingerprint が一致することも確認した。
+
+既存active revision `ac39642ec0615d8b2e2d900f4fb7cb7dcac8be78282250d96ad4e4f98616982d` を使った再試行では、復旧後に市の期待値を不一致へ変更した。実測は `failed`、確定 mismatch あり、復旧履歴1件、登録 POST 1件。publication は `not-published / candidate-generation-or-validation-failed` となり、新版を作らず active revision を維持した。失敗を期待する試験は Playwright 側で PASS とし、`PLAYHELMER_EXPECT_FAILED=1` で不合格結果を明示的に期待した。別の判定不能や強制停止の公開禁止は既存 reporter 回帰に加えて確認する。
+
+独立レビュー: **APPROVE、blocking findings なし**。復旧操作IDの再演整合、元期待値を保持した不合格、停止証跡と旧版保持を確認した。
+
+最終品質ゲート: `npm run check` PASS、`npm run test:unit` 14/14 PASS、固定構成 `npm test` 4 PASS / 実モデル専用2 SKIP、`git diff --check` PASS。最終コードで `handoff-search` と `partial-input-handoff` の固定 Petclinic/Chromium fixture は各3 PASS / 実モデル専用2 SKIP。SKIP は成功として数えていない。グループ5は未着手。
+
+### P1 レビュー修正: AI 引き継ぎで保存済みコードを無効化
+
+レビュー指摘は妥当だった。保存済み locator / expectation が現在の観測にない時、`action` は AI 提案向けに破棄されていたが、保存関数を指す `replayIndex` が残っていた。そのままAI提案の `execute` に渡ると新しい操作と古い関数が結び付き得る。AIへ切り替える箇所で `replayIndex` も必ず `undefined` にする。
+
+回帰は次の3回の固定環境試験で確認した。初回に検索リンク `OWNERS SEARCH` を含むEncoreを公開（run `cd156abc-61d8-43db-9919-f1d1ae0a8447`）。公開済みEncoreがある状態でリンクを `OWNERS NEXT` に変更し、旧locatorが使えないため同一PageでAIへ引き継いだ。新しい検索クリック操作は AI descriptor `OWNERS NEXT`、状態 `confirmed`、現在runに属する observation/evidence を保持し、Encoreの `operationsReplayed` は引継ぎ前の9件だけだった。登録 POST は1件で元の5期待値をすべて検証（run `b0120f88-51ee-48b4-93f3-d9c558a274b6`）。新しいAI提案に旧保存関数が紐づいていないことを確認するため、`replayIndex` クリアを一時的に外したRED実行では検索操作が判定不能で失敗し、復元後の実行ではPASSした。復旧版revision `56a7ff1229f9146ae8d5f072a101928713771b8296d3529c09e1422f92b2d7d5` を公開。新規H2再演は `encore / verified`、4 calls・17 operations、モデル提案0件（run `127cb8eb-5c3e-4f4d-8ff0-cdb1e2bf0cca`）。
+
+この回帰では実モデル専用2試験は SKIP（成功には算入しない）。`read-only` disposition は現在の Petclinic target で使っていない。将来 target が返す前に、execution core に read-only 継続中の書き込み拒否を必須実装とする。
+
+P1追補後の品質ゲートは `npm run check` PASS、`npm run test:unit` 14/14 PASS、固定標準ブラウザーゲート4 PASS / 実モデル専用2 SKIP、`git diff --check` PASS。P1回帰の固定runnerは修正版3 PASS / 実モデル専用2 SKIP。resetを外したREDは `Proposal budget exhausted` と `inconclusive` で失敗し、resetを戻した同じ公開Encoreからの実行ではAI提案を確認してPASSした。
+
+P1追補の独立レビュー: **APPROVE、blocking findings なし**。reviewerは、公開Encore中の旧locator欠落から即時AI提案へ移ること、登録1件、5期待値、9件だけの旧operation再利用、current-runのoperation/evidence、新規H2の17操作・AI提案ゼロ再演を確認した。

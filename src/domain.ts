@@ -134,7 +134,25 @@ export type RunProgress = Readonly<{
   calls: readonly CallProgress[]
   stop?: RunStop
   mismatch?: Mismatch
+  recoveries?: readonly RecoveryRecord[]
 }>
+
+export type RecoveryRecord = Readonly<{
+  stop: RunStop
+  decision: 'continue' | 'read-only' | 'stop'
+  evidence: readonly EvidenceRef[]
+}>
+
+export type RecoveryContext = Readonly<{
+  stop: Stop
+  attempt?: OperationAttempt
+  operation?: Operation
+  progress: RunProgress
+}>
+export type RecoveryDecision = Readonly<
+  | {mode: 'continue' | 'read-only'; evidence: readonly EvidenceRef[]; confirmedOutcome?: Extract<OperationOutcome, {state: 'confirmed'}>}
+  | {mode: 'stop'; reason: Stop; evidence: readonly EvidenceRef[]}
+>
 
 export type ReplayRunTrace = Readonly<{
   revisionId?: string
@@ -174,6 +192,7 @@ export interface ExecutionTarget {
   prepareCall(source: CallSource, progress: RunProgress): Awaitable<Result<RunContract, Stop>>
   nextOperation(step: StepProgress, progress: RunProgress): Awaitable<Result<Operation | null, Stop>>
   execute(operation: Operation, attempt: OperationAttempt): Awaitable<OperationOutcome>
+  reconcile?(context: RecoveryContext): Awaitable<RecoveryDecision>
   checkCoverage(progress: RunProgress): CoverageResult
   replayTrace?(progress: RunProgress): ReplayRunTrace | undefined
 }

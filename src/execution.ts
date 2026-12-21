@@ -1,6 +1,6 @@
 import type {
   CallProgress, CallSource, CoverageResult, EvidenceRef, ExecutionTarget, Mismatch, Operation, OperationAttempt,
-  OperationLocation, OperationOutcome, OperationProgress, RunContract, RunProgress, RunResult,
+  OperationLocation, OperationOutcome, OperationProgress, RecoveryDecision, RecoveryRecord, RunContract, RunProgress, RunResult,
   RunStop, SourceSpan, Step, StepProgress, Stop, Verification,
 } from './domain.ts'
 
@@ -19,6 +19,7 @@ export class RunExecution {
   readonly #runId: string
   readonly #target: ExecutionTarget
   readonly #calls: CallEntry[] = []
+  readonly #recoveries: RecoveryRecord[] = []
   #attemptId = 0
   #active?: Promise<void>
   #stop?: RunStop
@@ -33,7 +34,7 @@ export class RunExecution {
 
   get progress(): RunProgress {
     return structuredClone({
-      runId: this.#runId, calls: this.#calls, stop: this.#stop, mismatch: this.#mismatch,
+      runId: this.#runId, calls: this.#calls, stop: this.#stop, mismatch: this.#mismatch, recoveries: this.#recoveries,
     })
   }
 
@@ -138,9 +139,13 @@ export class RunExecution {
     step.startedAt = performance.now()
     while (true) {
       this.#ensureOpen()
-      const next = await this.#target.nextOperation(structuredClone(step), this.progress)
+      let next = await this.#target.nextOperation(structuredClone(step), this.progress)
       this.#ensureOpen()
-      if (!next.ok) this.#fail(next.error, location)
+      if (!next.ok) {
+        const decision = await this.#recover(next.error, location)
+        if (!decision || decision.mode === 'stop') this.#fail(decision?.mode === 'stop' ? decision.reason : next.error, location)
+        continue
+      }
       if (!next.value) break
 
       const operation = structuredClone(next.value)
@@ -159,6 +164,16 @@ export class RunExecution {
       }
       step.operations.push(entry)
       const outcome = await this.#executeOperation(operation, attempt)
+      if ('stop' in outcome) {
+        const decision = await this.#recover(outcome.stop, attempt, attempt, operation)
+        if (decision && decision.mode !== 'stop') {
+          entry.state = outcome.state
+          entry.stop = outcome.stop
+          entry.evidence = this.#validEvidence(outcome.evidence ?? []) ? outcome.evidence ?? [] : []
+          if (decision.confirmedOutcome) this.#recordOutcome(decision.confirmedOutcome, attempt, planned, step, entry)
+          continue
+        }
+      }
       this.#recordOutcome(outcome, attempt, planned, step, entry)
     }
 
@@ -179,6 +194,34 @@ export class RunExecution {
         stop: { code: 'target-error', reason: 'The target could not report the operation outcome' },
       }
     }
+  }
+
+  async #recover(stop: Stop, location: OperationLocation, attempt?: OperationAttempt, operation?: Operation): Promise<RecoveryDecision | undefined> {
+    const fullStop: RunStop = {...stop, location}
+    if (this.#recoveries.length >= 40) {
+      this.#recordStop({code: 'recovery-budget-exhausted', reason: 'The recovery proposal budget was exhausted'}, location)
+      return undefined
+    }
+    if (!this.#target.reconcile || this.#mismatch) {
+      this.#recordStop(stop, location)
+      return undefined
+    }
+    let decision: RecoveryDecision
+    try {
+      decision = structuredClone(await this.#target.reconcile({stop: {...stop}, ...(attempt ? {attempt} : {}), ...(operation ? {operation} : {}), progress: this.progress}))
+    } catch {
+      decision = {mode: 'stop', reason: {code: 'reconciliation-error', reason: 'The target could not reconcile the stopped operation'}, evidence: []}
+    }
+    const evidenceValid = decision.evidence.every(ref => ref.runId === this.#runId && !!ref.id.trim())
+    if (!evidenceValid || (decision.mode !== 'stop' && decision.evidence.length === 0)) {
+      decision = {mode: 'stop', reason: {code: 'invalid-recovery-evidence', reason: 'Recovery did not retain valid evidence'}, evidence: []}
+    }
+    this.#recoveries.push({stop: fullStop, decision: decision.mode, evidence: evidenceValid ? decision.evidence : []})
+    if (decision.mode === 'stop') {
+      this.#recordStop(decision.reason, location)
+      return decision
+    }
+    return decision
   }
 
   #recordOutcome(

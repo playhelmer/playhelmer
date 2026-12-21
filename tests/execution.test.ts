@@ -223,6 +223,63 @@ test('interruptions retain partial progress and cannot be overwritten by complet
   assert.equal(result.progress.stop?.location?.stepId, 'reserve-copy')
 })
 
+test('reconciles a stopped operation, retains the stop, then continues on the same run', async () => {
+  let attempts = 0
+  const run = new RunExecution('library-run', target({
+    execute(operation) {
+      if (operation.id === 'lookup' && attempts++ === 0) {
+        return {state: 'stopped', stop: {code: 'locator-stopped', reason: 'The saved search route is unavailable'}, evidence: [evidence('lookup-stop')]}
+      }
+      return target().execute(operation, {callId: 1, stepId: operation.id === 'collect' ? 'collect-copy' : 'reserve-copy', operationId: operation.id, attemptId: 1})
+    },
+    reconcile(context) {
+      assert.equal(context.attempt?.operationId, 'lookup')
+      assert.equal(context.stop.code, 'locator-stopped')
+      assert.equal(context.progress.calls[0]?.steps[0]?.operations.at(-1)?.state, 'started')
+      return {mode: 'continue', evidence: [evidence('fresh-observation')]}
+    },
+    checkCoverage: () => ({status: 'complete'}),
+  }))
+  await run.act(source)
+  const result = await run.finish()
+  assert.equal(result.verdict, 'passed')
+  assert.equal(result.progress.stop, undefined)
+  assert.deepEqual(result.progress.recoveries?.map(item => [item.stop.code, item.decision]), [['locator-stopped', 'continue']])
+  const reserve = result.progress.calls[0]?.steps[0]
+  assert.equal(reserve?.state, 'verified')
+  assert.deepEqual(reserve?.operations.map(item => item.state), ['stopped', 'confirmed'])
+  assert.deepEqual(reserve?.operations[0]?.evidence, [evidence('lookup-stop')])
+})
+
+test('reconciliation can confirm a write from evidence without repeating the write', async () => {
+  let writes = 0
+  const run = new RunExecution('library-run', target({
+    nextOperation(step) {
+      if (step.id === 'reserve-copy') return {ok: true, value: step.operations.some(item => item.state === 'confirmed')
+        ? null : {id: 'register-once', effect: 'write'}}
+      return target().nextOperation(step, {runId: 'library-run', calls: []})
+    },
+    execute(operation) {
+      if (operation.id === 'register-once') {
+        writes++
+        return {state: 'uncertain', stop: {code: 'response-lost', reason: 'Registration response was not received'}, evidence: [evidence('dispatch')]}
+      }
+      return target().execute(operation, {callId: 1, stepId: operation.id === 'collect' ? 'collect-copy' : 'reserve-copy', operationId: operation.id, attemptId: 1})
+    },
+    reconcile() {
+      return {mode: 'continue', evidence: [evidence('read-only-confirmation')],
+        confirmedOutcome: {state: 'confirmed', evidence: [evidence('read-only-confirmation')], postconditions: ['ready']}}
+    },
+    checkCoverage: () => ({status: 'complete'}),
+  }))
+  await run.act(source)
+  const result = await run.finish()
+  assert.equal(result.verdict, 'passed')
+  assert.equal(writes, 1)
+  assert.equal(result.progress.recoveries?.length, 1)
+  assert.deepEqual(result.progress.calls[0]?.steps[0]?.operations[0]?.evidence, [evidence('read-only-confirmation')])
+})
+
 test('validates references to earlier frozen inputs before executing the call', async () => {
   for (const referencedInput of ['title', 'missing']) {
     let compared = false

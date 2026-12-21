@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { chromium, expect } from '@playwright/test'
+import {setTimeout as delay} from 'node:timers/promises'
 import { clinic, origin, owner } from '../spikes/clinic.ts'
 import { RunRecord } from '../src/evidence.ts'
 import { RunExecution } from '../src/execution.ts'
@@ -69,7 +70,11 @@ try {
       const result = await record.value.append(event)
       return event.kind === 'dispatching' ? {ok: false as const, error: {kind: 'write' as const, message: 'injected after publish'}} : result
     }} : record.value
-    const target = await PetclinicBrowser.attach(page, origin, storage, owner, {serviceWorkers: 'block'})
+    const target = await PetclinicBrowser.attach(page, origin, storage, owner, {serviceWorkers: 'block'},
+      mode === 'after-transfer-timeout' ? {afterTransferResponse: async () => {
+        await delay(11000)
+        throw Error('injected lost registration response after server transfer')
+      }} : {})
     await page.goto(origin + '/owners/find')
     const choices: Record<string, Choice[]> = {
       absence: [{role: 'textbox', name: 'Last Name', field: 'lastName'}, {role: 'button', name: 'Find Owner'}],
@@ -86,6 +91,7 @@ try {
     if (mode === 'assert-click') choices.details = [{role: 'link', name: 'FIND OWNERS'}]
     let pending: BrowserProposal | undefined
     let submission: {attempt: OperationAttempt; progress: RunProgress} | undefined
+    let recovered = false
     const run: RunExecution = new RunExecution('integration', {
       prepareCall: (source, progress) => validateIntent(source, drafts[source.id - 1]!, progress),
       nextOperation: async step => {
@@ -94,11 +100,23 @@ try {
           pending = {action: 'verify-search', observationId: observation.id}
           return {ok: true, value: {id: observation.id, effect: 'read', observation: [observation.evidence]}}
         }
-        const choice = choices[step.id]?.[step.operations.length]
+        if (mode === 'partial-input-handoff' && step.id === 'register' && step.operations.length === 2 && !recovered) {
+          return {ok: false, error: {code: 'temporarily-unavailable', reason: 'UI changed during partial form entry'}}
+        }
+        if (mode === 'handoff-search' && step.id === 'search' && !recovered) {
+          return {ok: false, error: {code: 'search-route-changed', reason: 'The previous search navigation is no longer available'}}
+        }
+        let choice = choices[step.id]?.[step.operations.length]
+        if (mode === 'handoff-search' && step.id === 'search' && recovered && step.operations.length === 0) {
+          choice = {role: 'link', name: 'Owners Search'}
+        }
         if (!choice) return {ok: true, value: null}
         const observation = await target.observe()
         const candidate = observation.candidates.find(item => item.role === choice.role
           && (choice.role === 'row' ? item.name.startsWith(choice.name + ' ') : item.name.toLowerCase() === choice.name.toLowerCase()))
+        if (!candidate && mode === 'handoff-search' && step.id === 'search' && !recovered) {
+          return {ok: false, error: {code: 'locator-changed', reason: 'Saved search link is no longer present'}}
+        }
         assert.ok(candidate, `${choice.role} ${choice.name} at ${page.url()}`)
         const selection = {observationId: observation.id, candidateId: candidate.id}
         pending = choice.role === 'textbox' ? {...selection, action: 'fill', field: choice.field}
@@ -106,6 +124,19 @@ try {
           : {...selection, action: 'click'}
         return {ok: true, value: {id: observation.id, effect: step.id === 'register' && choice.role === 'button' ? 'write' : 'read',
           observation: [observation.evidence]}}
+      },
+      reconcile: async context => {
+        const reconciled = await target.reconcileSubmission()
+        if (reconciled.state === 'uncertain') return {mode: 'stop', reason: {code: 'submission-unconfirmed', reason: reconciled.reason}, evidence: reconciled.evidence}
+        if (mode === 'partial-input-handoff') {
+          assert.equal(await page.locator('input[name="firstName"]').inputValue(), owner.firstName,
+            'partially entered form value remains on the same Page across recovery')
+        }
+        if (mode === 'handoff-search') {
+          await page.locator('a[href="/owners/find"]').evaluate(link => { link.textContent = 'Owners Search' })
+        }
+        recovered = true
+        return {mode: 'continue', evidence: reconciled.evidence}
       },
       execute: (operation, attempt) => {
         const progress = run.progress
@@ -123,15 +154,37 @@ try {
             await expect(page.getByRole('row').filter({has: page.getByRole('rowheader', {name: label, exact: true})}))
               .toHaveText(`${label} ${expected}`, {timeout: 300})
           } : undefined
-        return target.execute(pending!, progress, attempt, standardAssertion)
+        const timeoutBoundary = operation.effect === 'write' && mode === 'before-dispatch-timeout'
+          ? async () => {
+              const button = page.getByRole('button', {name: 'Add Owner', exact: true})
+              await button.evaluate(element => element.setAttribute('disabled', ''))
+              await button.click({timeout: 100})
+            }
+          : undefined
+        return target.execute(pending!, progress, attempt, standardAssertion ?? timeoutBoundary)
       },
       checkCoverage: progress => target.environmentViolation
         ? {status: 'incomplete', gaps: [{requirementId: 'supported-environment', reason: target.environmentViolation}]}
         : checkCoverage(progress),
     })
     if (mode === 'extra-page') await context.newPage()
-    if (mode === 'outside' || mode === 'extra-page' || failDispatch) {
+    if (mode === 'before-dispatch-timeout' || mode === 'after-transfer-timeout') {
       await assert.rejects(run.act(register))
+      const reconciled = await target.reconcileSubmission()
+      assert.equal(reconciled.state, mode === 'before-dispatch-timeout' ? 'not-dispatched' : 'registered')
+      const countResponse = await fetch(origin + '/owners?lastName=Helmerwick', {redirect: 'manual'})
+      assert.equal(countResponse.status, mode === 'before-dispatch-timeout' ? 200 : 302)
+      if (mode === 'after-transfer-timeout') {
+        await assert.rejects(run.act(register))
+        assert.equal(target.statistics.fetchCalls, 1, 'reconciliation and repeated AI intent never send a second registration')
+      } else {
+        assert.equal(target.statistics.fetchCalls, 0, 'pre-transfer timeout leaves no registration request')
+      }
+      assert.equal((await run.finish()).verdict, 'inconclusive')
+    } else if (mode === 'outside' || mode === 'extra-page' || failDispatch) {
+      await assert.rejects(run.act(register))
+      if (failDispatch) assert.equal((await target.reconcileSubmission()).state, 'uncertain',
+        'a missing transfer record cannot be treated as proof that the write did not happen')
       assert.equal((await run.finish()).verdict, 'inconclusive')
     } else {
       await run.act(register)
@@ -174,6 +227,11 @@ try {
       const expectedVerdict = ['assert-click', 'assertion-ambiguous', 'assertion-throw', 'count-assertion-throw', 'search-malformed-results'].includes(mode) ? 'inconclusive'
         : mode === 'mismatch' || mode === 'changed-expectation' || mode === 'assertion-mismatch' || mode === 'search-multiple-results' ? 'failed' : 'passed'
       assert.equal(final.verdict, expectedVerdict)
+      if (mode === 'handoff-search' || mode === 'partial-input-handoff') {
+        assert.equal(final.verdict, 'passed')
+        assert.equal(final.progress.recoveries?.length, 1)
+        assert.equal(final.progress.stop, undefined)
+      }
       if (mode === 'mismatch' || mode === 'changed-expectation' || mode === 'assertion-mismatch') assert.equal(final.progress.mismatch?.expectationId, 'city')
       if (mode === 'count-assertion-mismatch') assert.equal(final.progress.mismatch, undefined,
         'duplicating an unrelated detail heading cannot disprove the single search result')
@@ -181,13 +239,12 @@ try {
       if (mode === 'search-malformed-results') assert.equal(final.progress.mismatch, undefined)
       assert.equal(await fetch(detailUrl).then(response => response.text()), assigned)
     }
-    const expectRegistered = mode !== 'outside' && mode !== 'extra-page' && !failDispatch
+    const expectRegistered = mode !== 'outside' && mode !== 'extra-page' && !failDispatch && mode !== 'before-dispatch-timeout'
     if (mode === 'normal' || failDispatch) {
       assert.ok(submission)
       assert.equal(target.submissionState, failDispatch ? 'uncertain' : 'registered')
       // Probe the next AI proposal at the boundary with the same frozen registration contract.
       // Moving the Page back to the form is test-only. It does not perform a business update.
-      if (failDispatch) await page.waitForURL('chrome-error://chromewebdata/', {timeout: 10000})
       await page.goto(origin + '/owners/new')
       for (const [field, value] of Object.entries(owner)) await page.locator(`input[name=${field}]`).fill(value)
       const observation = await target.observe()
@@ -204,8 +261,8 @@ try {
     }
     assert.equal(target.statistics.fetchCalls, Number(expectRegistered))
     assert.equal(target.statistics.responses, Number(expectRegistered))
-    assert.equal(target.statistics.requests, mode === 'outside' || mode === 'extra-page' ? 0 : 1)
-    assert.equal(target.statistics.consumed, mode === 'outside' || mode === 'extra-page' ? 0 : 1)
+    assert.equal(target.statistics.requests, mode === 'outside' || mode === 'extra-page' || mode === 'before-dispatch-timeout' ? 0 : 1)
+    assert.equal(target.statistics.consumed, mode === 'outside' || mode === 'extra-page' || mode === 'before-dispatch-timeout' ? 0 : 1)
     const result = await fetch(origin + '/owners?lastName=Helmerwick', {redirect: 'manual'})
     assert.equal(result.status, expectRegistered && mode !== 'search-multiple-results' && mode !== 'search-malformed-results' ? 302 : 200)
     if (expectRegistered && mode !== 'search-multiple-results' && mode !== 'search-malformed-results') assert.match(result.headers.get('location') ?? '', /^\/owners\/\d+$/)
@@ -215,7 +272,7 @@ try {
     const events = await RunRecord.read(root, 'integration')
     if (!events.ok) throw Error('evidence')
     const dispatch = events.value.find(event => event.kind === 'dispatching')
-    if (mode === 'outside' || mode === 'extra-page') assert.equal(dispatch, undefined)
+    if (mode === 'outside' || mode === 'extra-page' || mode === 'before-dispatch-timeout') assert.equal(dispatch, undefined)
     else {
       assert.ok(dispatch?.data && typeof dispatch.data === 'object' && 'attemptId' in dispatch.data)
       const attemptId = dispatch.data.attemptId
