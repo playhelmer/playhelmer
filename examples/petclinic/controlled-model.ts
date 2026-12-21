@@ -4,6 +4,7 @@ import { owner } from '../../spikes/clinic.ts'
 
 export const registration = '名 Mina、姓 Helmerwick、住所 42 Test Lane、市 Sampletown、電話番号 2025550142 で登録する'
 export const search = '姓を使って登録した人を探す'
+export const unique = '検索結果は一件で'
 export const details = '詳細の氏名、住所、市、電話番号が登録時の入力に一致する'
 
 type Choice = {role: 'link' | 'button' | 'textbox' | 'row'; name: string; field?: keyof typeof owner | 'name'}
@@ -20,7 +21,7 @@ export function controlledModel(alternate: boolean, onProposal: () => void = () 
     instructions: [{predicate, quote, span: {start: 0, end: quote.length}, inputRefs}],
   })
   const drafts = [draft(registration, 'register', refs), draft(search, 'search', refs.filter(ref => ref.inputId === 'lastName')),
-    draft(details, 'details', refs)]
+    ...(process.env.PLAYHELMER_CONTROLLED_ENCORE ? [draft(unique, 'unique', [])] : []), draft(details, 'details', refs)]
   const choices: Record<string, Choice[]> = {
     absence: [{role: 'textbox', name: 'Last Name', field: 'lastName'}, {role: 'button', name: 'Find Owner'}],
     register: [...(alternate ? [{role: 'link' as const, name: 'HOME'}, {role: 'link' as const, name: 'FIND OWNERS'}] : []),

@@ -35,12 +35,31 @@ export type ReplayCandidate = Readonly<{
   code: string
 }>
 
+export type ReplayOperationFunction = (page: unknown, expect: unknown, operationTimeoutMs: number, evidence?: Map<string, unknown>) => Promise<void>
+
+/** Imports only the exact generated ESM that was structurally verified with its candidate. */
+export async function loadReplayFunctions(candidate: ReplayCandidate): Promise<readonly ReplayOperationFunction[]> {
+  const encoded = Buffer.from(candidate.code, 'utf8').toString('base64')
+  const module = await import(`data:text/javascript;base64,${encoded}`) as Record<string, unknown>
+  return candidate.operations.map((_, index) => {
+    const fn = module[`operation_${index + 1}`]
+    if (typeof fn !== 'function') throw Error('Verified replay module is missing an operation function')
+    return fn as ReplayOperationFunction
+  })
+}
+
 export type ReplayError = Readonly<{ code: 'ineligible-run' | 'incomplete-map' | 'invalid-contract' | 'invalid-action' | 'invalid-candidate' | 'storage'; reason: string }>
 export type ReplayResult<T> = { ok: true; value: T } | { ok: false; error: ReplayError }
 
 const failure = (code: ReplayError['code'], reason: string): ReplayResult<never> => ({ ok: false, error: { code, reason } })
 const safeName = (name: unknown): name is string => typeof name === 'string' && name.trim().length > 0 && name.length <= 500
 const safeId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9._:-]{1,200}$/.test(id)
+const validLocator = (value: unknown): value is ReplayLocator => !!value && typeof value === 'object'
+  && ((exactKeys(value, ['role', 'name']) && typeof (value as ReplayLocator & {role?: unknown}).role === 'string'
+    && ['button', 'link', 'textbox', 'row', 'heading', 'cell'].includes((value as {role: string}).role)
+    && safeName((value as {name: unknown}).name))
+    || (exactKeys(value, ['selector']) && typeof (value as {selector?: unknown}).selector === 'string'
+      && /^input\[name="[A-Za-z][A-Za-z0-9_-]{0,127}"\]$/.test((value as {selector: string}).selector)))
 const exactKeys = (value: object, keys: readonly string[]) => {
   const actual = Object.keys(value).sort()
   return actual.length === keys.length && actual.every((key, index) => key === [...keys].sort()[index])
@@ -132,15 +151,23 @@ function isValidContract(source: CallProgress['source'], contract: RunContract):
 }
 
 function validateAction(action: ReplayAction, operation: OperationProgress, callId: number, calls: readonly CallProgress[], step: StepProgress): boolean {
-  if (!action || typeof action !== 'object' || !action.locator || !exactKeys(action.locator, ['role', 'name']) || !safeName(action.locator.name)
-    || !['button', 'link', 'textbox', 'row', 'heading'].includes(action.locator.role)) return false
-  if (action.kind === 'click') return exactKeys(action, ['kind', 'locator'])
-    && (operation.operation.effect === 'read' || operation.operation.effect === 'write')
+  if (!action || typeof action !== 'object' || !(action.kind === 'expect-count' && action.response
+    && action.locator && 'selector' in action.locator && exactKeys(action.locator, ['selector'])
+    && /^#[A-Za-z][A-Za-z0-9_-]*$/.test(action.locator.selector) || validLocator(action.locator))) return false
+  if (action.kind === 'click') return (action.capture === undefined
+    ? exactKeys(action, ['kind', 'locator'])
+    : exactKeys(action, ['kind', 'locator', 'capture']) && operation.operation.effect === 'read'
+      && exactKeys(action.capture, ['path', 'query', 'inputRef'])
+      && typeof action.capture.path === 'string' && /^\/[a-zA-Z0-9/_-]+$/.test(action.capture.path)
+      && safeId(action.capture.query) && !!action.capture.inputRef
+      && exactKeys(action.capture.inputRef, ['callId', 'inputId'])
+      && action.capture.inputRef.callId <= callId && !!inputFor(calls, action.capture.inputRef))
+    && 'role' in action.locator && (operation.operation.effect === 'read' || operation.operation.effect === 'write')
   if (action.kind === 'fill') return exactKeys(action, ['kind', 'locator', 'inputRef'])
     && !!action.inputRef && exactKeys(action.inputRef, ['callId', 'inputId'])
     && Number.isInteger(action.inputRef.callId) && action.inputRef.callId > 0 && action.inputRef.callId <= callId
     && safeId(action.inputRef.inputId)
-    && operation.operation.effect === 'read' && action.locator.role === 'textbox'
+    && operation.operation.effect === 'read' && (('role' in action.locator && action.locator.role === 'textbox') || 'selector' in action.locator)
     && (() => {
       const source = calls[action.inputRef.callId - 1]
       const input = inputFor(calls, action.inputRef)
@@ -156,6 +183,22 @@ function validateAction(action: ReplayAction, operation: OperationProgress, call
       && safeName(action.expected) && !!frozenExpectation && frozenExpectation.value === action.expected
     return valid
   }
+  if (action.kind === 'expect-count') {
+    const frozenExpectation = calls[callId - 1]?.contract?.expectations?.find(item => item.id === action.expectationId)
+    const rule = action.response
+    return (rule === undefined ? exactKeys(action, ['kind', 'locator', 'expectationId', 'expectedCount'])
+      : exactKeys(action, ['kind', 'locator', 'expectationId', 'expectedCount', 'response'])
+        && exactKeys(rule, ['sourceCallId', 'sourceStepId', 'redirectPathPattern', 'table', 'header', 'body', 'columns', 'rowLinkPathPattern'])
+        && Number.isSafeInteger(rule.sourceCallId) && rule.sourceCallId > 0 && rule.sourceCallId < callId
+        && safeId(rule.sourceStepId) && [rule.redirectPathPattern, rule.table, rule.header, rule.body, rule.rowLinkPathPattern].every(safeName)
+        && Number.isSafeInteger(rule.columns) && rule.columns > 0
+        && calls[rule.sourceCallId - 1]?.steps.filter(item => item.id === rule.sourceStepId)
+          .flatMap(item => item.operations).filter(item => item.operation.replay?.kind === 'click'
+            && item.operation.replay.capture && item.state === 'confirmed').length === 1)
+      && operation.operation.effect === 'read' && step.expectations.some(item => item.id === action.expectationId)
+      && Number.isSafeInteger(action.expectedCount) && action.expectedCount >= 0
+      && frozenExpectation?.value === String(action.expectedCount)
+  }
   return false
 }
 
@@ -167,32 +210,93 @@ function candidateDigest(candidate: Omit<ReplayCandidate, 'candidateId'>): strin
   return createHash('sha256').update(JSON.stringify(candidate)).digest('hex')
 }
 
-function renderAction(action: ReplayAction, calls: readonly CallProgress[]): string {
-  const locator = `page.getByRole(${JSON.stringify(action.locator.role)}, { name: ${JSON.stringify(action.locator.name)}, exact: true })`
+function renderAction(operation: ReplayOperationSource, calls: readonly CallProgress[]): string {
+  const {action} = operation
+  const locator = 'selector' in action.locator ? `page.locator(${JSON.stringify(action.locator.selector)})`
+    : `page.getByRole(${JSON.stringify(action.locator.role)}, { name: ${JSON.stringify(action.locator.name)} })`
+  if (action.kind === 'click' && action.capture) {
+    const key = JSON.stringify(`${operation.callId}:${operation.stepId}`)
+    const path = JSON.stringify(action.capture.path)
+    const query = JSON.stringify(action.capture.query)
+    const value = JSON.stringify(inputFor(calls, action.capture.inputRef)!.value)
+    return `if (!(evidence instanceof Map)) throw new Error("Missing response evidence store");
+  evidence.delete(${key});
+  const url = new URL(${path}, page.url());
+  url.searchParams.set(${query}, ${value});
+  const response = page.waitForResponse(r => r.url() === url.href && r.request().method() === "GET"
+    && r.request().isNavigationRequest() && r.frame() === page.mainFrame(), { timeout: operationTimeoutMs });
+  const [observed] = await Promise.all([response, ${locator}.click({ timeout: operationTimeoutMs })]);
+  const destination = observed.headers().location;
+  if (destination && observed.status() === 302) {
+    const target = new URL(destination, observed.url());
+    if (target.origin !== url.origin) throw new Error("Unexpected response origin");
+    await page.waitForURL(target.href, { timeout: operationTimeoutMs });
+  }
+  const invalidate = () => evidence.delete(${key});
+  page.once("framenavigated", invalidate);
+  evidence.set(${key}, { page, response: observed, invalidate });`
+  }
+  if (action.kind === 'expect-count' && action.response) {
+    const rule = action.response
+    const key = JSON.stringify(`${rule.sourceCallId}:${rule.sourceStepId}`)
+    return `const captured = evidence?.get(${key});
+  evidence?.delete(${key});
+  if (!captured || captured.page !== page) throw new Error("Search result evidence unavailable");
+  page.off("framenavigated", captured.invalidate);
+  const response = captured.response;
+  const request = response.request();
+  const current = new URL(page.url());
+  const location = response.headers().location;
+  let count;
+  if (response.status() === 302 && location) {
+    const redirected = new URL(location, response.url());
+    const navigation = request.redirectedTo();
+    if (redirected.origin !== new URL(response.url()).origin || redirected.href !== current.href
+      || navigation?.url() !== redirected.href
+      || !new RegExp(${JSON.stringify(rule.redirectPathPattern)}).test(redirected.pathname)) {
+      throw new Error("Search result evidence unavailable");
+    }
+    count = 1;
+  } else if (response.status() === 200 && !location && response.url() === current.href) {
+    const table = page.locator(${JSON.stringify(rule.table)});
+    const body = table.locator(${JSON.stringify(rule.body)});
+    const header = table.locator(${JSON.stringify(rule.header)});
+    if (await table.count() !== 1 || await body.count() !== 1 || await header.count() !== 1
+      || await header.locator(":scope > th").count() !== ${rule.columns}) throw new Error("Result structure unavailable");
+    const rows = await body.locator(":scope > tr").all();
+    for (const row of rows) {
+      const link = row.locator(":scope > td:first-child > a");
+      if (await row.locator(":scope > td").count() !== ${rule.columns} || await link.count() !== 1
+        || !new RegExp(${JSON.stringify(rule.rowLinkPathPattern)}).test(await link.getAttribute("href") ?? "")) {
+        throw new Error("Result structure unavailable");
+      }
+    }
+    count = rows.length;
+  } else throw new Error("Search result evidence unavailable");
+  await expect(count).toBe(${action.expectedCount});`
+  }
   if (action.kind === 'click') return `await ${locator}.click({ timeout: operationTimeoutMs });`
   if (action.kind === 'fill') {
     const input = inputFor(calls, action.inputRef)!
     return `await ${locator}.fill(${JSON.stringify(String(input.value))}, { timeout: operationTimeoutMs });`
   }
-  return `await expect(${locator}).toHaveText(${JSON.stringify(action.expected)}, { timeout: operationTimeoutMs });`
+  if (action.kind === 'expect-text' && 'role' in action.locator && action.locator.role === 'row') {
+    const row = `page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: ${JSON.stringify(action.locator.name)}, exact: true }) })`
+    return `await expect(${row}).toHaveText(${JSON.stringify(`${action.locator.name} ${action.expected}`)}, { timeout: operationTimeoutMs });`
+  }
+  if (action.kind === 'expect-text') return `await expect(${locator}).toHaveText(${JSON.stringify(action.expected)}, { timeout: operationTimeoutMs });`
+  return `await expect(${locator}).toHaveCount(${action.expectedCount}, { timeout: operationTimeoutMs });`
 }
 
 function generateCode(calls: readonly CallProgress[], operations: readonly ReplayOperationSource[]): string {
-  const byCall = new Map<number, string[]>()
-  for (const op of operations) {
-    const body = byCall.get(op.callId) ?? []
-    body.push(renderAction(op.action, calls))
-    byCall.set(op.callId, body)
+  const lines = ['// Generated from the validated replay operation manifest.']
+  for (const [index, operation] of operations.entries()) {
+    lines.push(`export async function operation_${index + 1}(page, expect, operationTimeoutMs${(operation.action.kind === 'click' && operation.action.capture || operation.action.kind === 'expect-count' && operation.action.response) ? ", evidence" : ""}) {`)
+    lines.push('  if (!Number.isFinite(operationTimeoutMs) || operationTimeoutMs <= 0) throw new Error("Invalid operation timeout");')
+    lines.push(`  // Call ${operation.callId}: ${calls[operation.callId - 1]?.source.kind ?? 'unknown'}; step ${operation.stepId}`)
+    lines.push(`  ${renderAction(operation, calls)}`)
+    lines.push('}')
   }
-  const lines = [
-    'export async function replay(page, expect, operationTimeoutMs) {',
-    '  if (!Number.isFinite(operationTimeoutMs) || operationTimeoutMs <= 0) throw new Error("Invalid operation timeout");',
-  ]
-  for (const call of calls) {
-    lines.push(`  // Call ${call.source.id}: ${call.source.kind}`)
-    for (const operation of byCall.get(call.source.id) ?? []) lines.push(`  ${operation}`)
-  }
-  lines.push('}')
   return lines.join('\n') + '\n'
 }
 
@@ -244,7 +348,7 @@ export function createReplayCandidate(result: RunResult): ReplayResult<ReplayCan
     const operation = step.operations.find(item => item.attemptId === source.attemptId)!
     if (operation.operation.id !== source.operationId || operation.operation.effect !== source.effect
       || !validateAction(source.action, operation, source.callId, calls, step)
-      || call.source.kind === 'assert' && source.action.kind !== 'expect-text') {
+      || call.source.kind === 'assert' && source.action.kind !== 'expect-text' && source.action.kind !== 'expect-count') {
       return failure('invalid-action', 'A replay descriptor does not match the confirmed operation and frozen contract')
     }
   }
@@ -253,7 +357,7 @@ export function createReplayCandidate(result: RunResult): ReplayResult<ReplayCan
       const planned = call.contract!.steps.find(item => item.id === step.id)!
       for (const expectationId of planned.expectations) {
         if (!ordered.some(op => op.callId === call.source.id && op.stepId === step.id
-          && op.action.kind === 'expect-text' && op.action.expectationId === expectationId)) {
+          && (op.action.kind === 'expect-text' || op.action.kind === 'expect-count') && op.action.expectationId === expectationId)) {
           return failure('incomplete-map', 'Every frozen expectation needs a native Playwright assertion')
         }
       }
@@ -364,8 +468,8 @@ export function validateReplayCandidate(value: unknown, sourceResult: RunResult)
       const operation = step.operations.find(item => item.operation.id === op.operationId && item.attemptId === op.attemptId)!
       if (!corresponding || !validateAction(op.action, operation, op.callId, callSources.map((source, index) => ({source, state: 'completed' as const, contract: candidateCalls[index]!.contract, steps: calls[index]!.steps})), step)
         || !isDeepStrictEqual(operation.operation.replay, op.action)
-        || call.source.kind === 'assert' && op.action.kind !== 'expect-text') return failure('invalid-action', 'Stored replay action is invalid')
-      if (op.action.kind === 'expect-text' && !corresponding.expectations.includes(op.action.expectationId)) {
+        || call.source.kind === 'assert' && op.action.kind !== 'expect-text' && op.action.kind !== 'expect-count') return failure('invalid-action', 'Stored replay action is invalid')
+      if ((op.action.kind === 'expect-text' || op.action.kind === 'expect-count') && !corresponding.expectations.includes(op.action.expectationId)) {
         return failure('invalid-action', 'Stored expectation is not present in its frozen step')
       }
     }
@@ -390,7 +494,7 @@ export function validateReplayCandidate(value: unknown, sourceResult: RunResult)
       for (const step of call.contract.steps) {
         const actual = candidateOperations.filter(op => op.callId === callIndex + 1 && op.stepId === step.id)
         for (const expectationId of step.expectations) {
-          if (!actual.some(op => op.action.kind === 'expect-text' && op.action.expectationId === expectationId)) {
+          if (!actual.some(op => (op.action.kind === 'expect-text' || op.action.kind === 'expect-count') && op.action.expectationId === expectationId)) {
             return failure('incomplete-map', 'A frozen expectation is not represented by native code')
           }
         }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {createOpenAIModel, OpenAIModelError} from '../examples/petclinic/openai-model.ts'
+import {createLazyOpenAIModel, createOpenAIModel, OpenAIModelError} from '../examples/petclinic/openai-model.ts'
 import type {RunProgress, StepProgress} from '../src/domain.ts'
 
 function response(value: unknown, options: {id?: string; status?: string; usage?: unknown; refusal?: boolean} = {}): Response {
@@ -8,6 +8,21 @@ function response(value: unknown, options: {id?: string; status?: string; usage?
     output: [{type: 'message', content: options.refusal ? [{type: 'refusal', refusal: 'blocked'}]
       : [{type: 'output_text', text: JSON.stringify(value)}]}], usage: options.usage}), {status: 200})
 }
+
+test('lazy provider leaves connection and key untouched until a call is necessary', async () => {
+  let fetches = 0
+  const model = createLazyOpenAIModel({apiKey: () => 'secret', fetcher: async () => {
+    fetches++
+    return response({instructions: [], inputs: [], expectedValues: [], unsupported: ['unhandled']})
+  }})
+  assert.deepEqual(model.statistics(), {connectionCreations: 0, apiKeyReads: 0, requests: 0, inputTokens: 0,
+    cachedInputTokens: 0, outputTokens: 0, missingUsage: 0,
+    failures: {timeout: 0, aborted: 0, network: 0, http: 0, authentication: 0, configuration: 0, 'rate-limit': 0,
+      budget: 0, refusal: 0, incomplete: 0, 'invalid-json': 0, 'invalid-output': 0}})
+  await assert.rejects(model.interpret(source, progress(), new AbortController().signal))
+  assert.deepEqual(model.statistics(), {...model.statistics(), connectionCreations: 1, apiKeyReads: 1, requests: 1})
+  assert.equal(fetches, 1)
+})
 const source = {id: 1, kind: 'act' as const, text: '名 Mina、姓 Helmerwick、住所 42 Test Lane で登録する'}
 const input = (value: string) => ({instructions: [{predicate: 'register', quote: value, inputRefs: []}], inputs: [], expectedValues: [], unsupported: []})
 function progress(): RunProgress {
@@ -44,7 +59,7 @@ test('key access is lazy; requests are structured and usage is counted', async (
   assert.equal(interpreted.call.id, source.id)
   assert.match(String(sent?.instructions), /UTF-16 code-unit offsets/)
   assert.match(String(sent?.instructions), /firstName, lastName, address, city, telephone/)
-  assert.deepEqual(model.statistics(), {requests: 1, inputTokens: 12, cachedInputTokens: 3, outputTokens: 5, missingUsage: 0,
+  assert.deepEqual(model.statistics(), {connectionCreations: 1, apiKeyReads: 1, requests: 1, inputTokens: 12, cachedInputTokens: 3, outputTokens: 5, missingUsage: 0,
     failures: {timeout: 0, aborted: 0, network: 0, http: 0, authentication: 0, configuration: 0, 'rate-limit': 0, budget: 0, refusal: 0, incomplete: 0, 'invalid-json': 0, 'invalid-output': 0}})
   assert.equal(events.length, 1)
 })

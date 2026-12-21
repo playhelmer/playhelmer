@@ -141,12 +141,25 @@
   - _Boundary: 再演資産_
   - _Requirements: 2.2, 2.3, 3.2, 3.7, 4.3_
 
-- [ ] 3.5 統合として新しい H2 で標準コードによる再演を通す
-  - PR #16 の active revision 欠損修正を含む固定 JDK / Chromium / Petclinic の標準ブラウザー統合は、PR #17 の最新実装で `npm test` 4件 PASS、実モデル試験2件 SKIP として再確認した。これは Encore の実再演を含む 3.5 統合の代替ではない。
-  - 現行の再演 descriptor は Petclinic の `single-result` / `verify-search` 判定を表せない。検索結果一件の確認を標準 Playwright 操作へ対応付ける実装と統合検証は3.5で行い、このPRでは実装済みとして扱わない。
+- [x] 3.5 統合として新しい H2 で標準コードによる再演を通す
+  - 2026-12-21 に origin/develop の `fb623b14516e046d7b8397a3738422017e4ed91d`（PR #17 のマージコミット）を取得し、PR #17 の承認対象 HEAD `c966643bbdd2b07d127acbf4dc065753b037487c` とマージ内容を確認した。マージ後の `npm run check`、`npm run test:unit`（14/14）、`git diff --check`、固定 JDK 17 / Chromium / Petclinic の `npm test`（4 PASS、実モデル2 SKIP）が成功した。結果は [tests/README.md](../../../tests/README.md) に記録した。
+  - 保存契約を読み込む際は、コード・構造・出典 RunResult の照合だけで信頼せず、対象側で初回実行と同等の意味検証を行い、自然言語本文と凍結契約の対応を再確認すること。Petclinic 固有の意味検証は共通コアへ移さない。
+  - PR #17 マージ後の標準ブラウザー試験は4件 PASS、実モデル専用2件 SKIP。これは3.5の実モデル初回合格・Encore公開・新規H2再演とは分けて記録する。
+  - `single-result` はPetclinicの検索応答302または検索結果テーブル件数で検証する。詳細見出し件数を検索件数に使わない。詳細の照合は標準 Playwright の `expect-text` descriptor へ対応付け、初回実行の保存契約を対象側で意味検証してから再利用する。
+  - 保存操作列を使い切ったまま工程が未完了の場合の追加、保存操作が残ったまま工程が完了した場合の削除を検出する。どちらも共有の旧Encore再利用上限を更新し、後続callを再利用しない。
+  - Playwright assertion の例外だけを根拠に不合格としない。対象行が一意で、現在の期待値との差が独立読取で確定した場合だけ `failed` とし、ロケーター重複・判定不能は AI 無効時 `inconclusive`。
+  - 固定Petclinicブラウザー統合で detail `toHaveText` の例外を注入する。詳細行重複・assertion例外のみは `inconclusive`、実測値の確定した不一致は `failed`。`single-result` の正確な検索表件数不一致は `failed`、詳細見出しの複製は検索結果不一致の証拠とせず、検索応答証拠を基に判定する。
   - 読み込んだコード片を現在の証拠と操作境界に結び付け、元の期待を再評価する。
   - キャッシュ利用時と AI 無効時のモデル接続生成・鍵読取・要求数を観測する。
   - 実モデルで初回合格後、Encore を保持して H2 を初期化し、同じ架空オーナーの登録一件と全項目の照合をモデル呼び出しゼロで確認できれば完了。
+  - PR #18 の外部レビューで、descriptor から対象操作を再構築していた点、項目値を locator に使っていた点、3.4 差分管理が実演経路で再開し得た点が指摘された。修正後は保存された操作別 ESM 関数をそのまま実行し、詳細行は期待値と独立した行見出しで特定し、call または operation の最初の差分から後続callを含む旧候補の再利用上限を単調に縮小する。
+  - 固定環境の最終実測: 実モデル初回は登録1件・5期待値・接続生成1回・API key読取16回・要求16回で `published`; 同一Encoreを新規H2で再演し、登録1件・5期待値・接続生成/API key読取/要求が全て0、4呼び出し・17操作を実コードで実行し `verified`。変更後期待値では AI 無効時に登録1件を確認して `inconclusive`、接続生成/API key読取/要求0。AI 有効時は旧候補の後続を無効化し、要求1回で新しい市の期待値を解釈して実画面との不一致を `failed` と判定した。
+  - `npm run check`、`npm run test:unit`（14/14 test files）、`git diff --check`、固定環境の `npm test`（4 PASS / 実モデル専用2 SKIP）、項目間値入替え回帰が成功。operation追加・削除をtargetが使う関数経由で検査し後続callの再利用停止を確認。固定ブラウザーでdetail/count assertion例外と確定不一致を区別した。最初の外部レビューは REQUEST CHANGES。修正後の独立レビューは APPROVE、blocking findingsなし。詳細は [tests/README.md](../../../tests/README.md) の「PR #18 外部レビュー後の修正」。
+  - 追加独立レビューで、見出し重複を検索結果件数の不一致とする誤分類と、`replayTestPath` がtitlePath階層の任意位置からspec path文字列を除外するID衝突リスクを確認した。ファイルsuiteの除外位置をPlaywright構造上の位置に限定し、同一文字列のdescribe/test名を識別子に保持する。Reporterとfixtureは引き続き同じhelperを呼ぶ。RED証跡、回帰試験、独立再レビューおよび影響に応じた品質ゲートの結果を [tests/README.md](../../../tests/README.md) に記録する。
+  - 固定ブラウザーで見出し複製だけは検索302証拠により `passed`、結果テーブル2行は正確なURL・HTTP 200・table/body件数各1・row件数2の証拠で `failed`、tbody欠落は件数を確定せず `inconclusive` と確認した。REDで旧 titlePath helper の任意位置除外によるID衝突と旧 heading count の誤不一致を再現。更新後の `npm run check`・`npm run test:unit`（14/14）・`git diff --check`・固定 `npm test`（4 PASS / 実モデル2 SKIP）が成功した。新規空キャッシュでの追加実モデル試行は2回とも意味解釈が未対応で `inconclusive`、新規Encoreは未公開。前節の過去実モデル成功証拠とは別の結果として扱う。追加独立レビューは構造検証と証跡の出典を確認し APPROVE、blocking findingsなし。詳細は [tests/README.md](../../../tests/README.md) に記録する。
+  - 承認済みの設計追補に従い、現在の実行で検索操作前に準備する応答捕捉と、取得元操作を明示した後続 assertion の参照を追加する。生成コードで見出し複製、確定した件数不一致、証拠不足を区別し、旧見出し件数 descriptor を拒否する。
+  - 生成済み関数を実行する回帰で RED と修正結果を記録する。制御したモデル相当応答で空キャッシュから生成・公開し、新規 H2 で同じ資産を再演する。実モデル試行の判定と公開結果を別途記録する。
+  - 生成関数の RED・回帰、制御応答による公開と新規 H2 再演、別途実モデルでの公開と再演を実施した。両再演で登録一件、五期待値、モデル呼出ゼロを確認した。型検査、単体試験14ファイル、差分検査、固定ブラウザー4 PASS / 実モデル専用2 SKIP、独立レビューを通過した。出典と実測値は [tests/README.md](../../../tests/README.md) を参照。
   - _Boundary: シナリオ実行・再演資産・Petclinic 導入例の統合_
   - _Depends: 3.1, 3.2, 3.3, 3.4_
   - _Requirements: 1.3, 1.4, 2.1, 2.2, 2.3, 4.1, 4.4_

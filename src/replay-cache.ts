@@ -29,6 +29,17 @@ function canonicalPath(path: string): string {
   return path.replaceAll('\\', '/').replace(/^\.\//, '')
 }
 
+/** Removes Playwright's empty root and file-title entries from the suite identity. */
+export function replayTestPath(titlePath: readonly string[], specPath: string): readonly string[] {
+  if (!Array.isArray(titlePath) || typeof specPath !== 'string') throw new TypeError('Invalid Playwright test path')
+  const file = canonicalPath(specPath)
+  // Playwright titlePath starts with the empty root title, followed by the file suite.
+  // Only that structural file entry is metadata; a same-named describe/test title is user identity.
+  const fileIndex = titlePath[0] === '' ? 1 : 0
+  return titlePath.filter((item, index) => typeof item === 'string' && item.trim().length > 0
+    && !(index === fileIndex && canonicalPath(item) === file))
+}
+
 function validString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
@@ -93,6 +104,27 @@ export type ReplayOperationFingerprint = Readonly<{
   contract: unknown
   inputRefs: readonly ReplayInputReference[]
 }>
+
+/** Monotonic call suffix cutoff shared by call and operation divergence paths. */
+export class ReplayReuseWindow {
+  #limit: number
+  constructor(initialLimit: number) { this.#limit = initialLimit }
+  canReuseCall(callId: number): boolean { return callId > 0 && callId <= this.#limit }
+  invalidateFrom(callId: number): void {
+    if (Number.isSafeInteger(callId) && callId > 0) this.#limit = Math.min(this.#limit, callId - 1)
+  }
+  get limit(): number { return this.#limit }
+}
+
+/** Detect when a target step consumes too many saved operations or completes too early. */
+export function replayStepBoundaryDifference(savedOperationCount: number, currentOperationCount: number,
+  stepComplete: boolean): 'operation-added' | 'operation-deleted' | undefined {
+  if (!Number.isSafeInteger(savedOperationCount) || savedOperationCount < 0
+    || !Number.isSafeInteger(currentOperationCount) || currentOperationCount < 0) throw new TypeError('Invalid replay operation count')
+  if (stepComplete && currentOperationCount < savedOperationCount) return 'operation-deleted'
+  if (!stepComplete && currentOperationCount >= savedOperationCount) return 'operation-added'
+  return undefined
+}
 
 /** Operation-level ordered diff; a tail deletion is reported at its first absent index. */
 export function planReplayOperations(saved: readonly ReplayOperationFingerprint[], current: readonly ReplayOperationFingerprint[]): ReplayDiff {

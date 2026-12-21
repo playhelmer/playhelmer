@@ -49,12 +49,24 @@ export type Operation = Readonly<{
   replay?: ReplayDescriptor
 }>
 
-export type ReplayLocator = Readonly<{ role: 'button' | 'link' | 'textbox' | 'row' | 'heading'; name: string }>
+export type ReplayLocator = Readonly<{ role: 'button' | 'link' | 'textbox' | 'row' | 'heading' | 'cell'; name: string }>
+  | Readonly<{ selector: string }>
 /** Finite, target-validated data for fixed Playwright templates. Never executable source code. */
+export type ReplayResponseRule = Readonly<{
+  sourceCallId: number
+  sourceStepId: string
+  redirectPathPattern: string
+  table: string
+  header: string
+  body: string
+  columns: number
+  rowLinkPathPattern: string
+}>
 export type ReplayDescriptor = Readonly<
-  | { kind: 'click'; locator: ReplayLocator }
+  | { kind: 'click'; locator: ReplayLocator; capture?: Readonly<{path: string; query: string; inputRef: InputReference}> }
   | { kind: 'fill'; locator: ReplayLocator; inputRef: InputReference }
   | { kind: 'expect-text'; locator: ReplayLocator; expectationId: string; expected: string }
+  | { kind: 'expect-count'; locator: ReplayLocator; expectationId: string; expectedCount: number; response?: ReplayResponseRule }
 >
 
 export type OperationLocation = Readonly<{
@@ -124,6 +136,18 @@ export type RunProgress = Readonly<{
   mismatch?: Mismatch
 }>
 
+export type ReplayRunTrace = Readonly<{
+  revisionId?: string
+  sourceRunId?: string
+  currentRunId: string
+  path: 'ai' | 'encore' | 'mixed'
+  status: 'unverified' | 'verified' | 'stopped' | 'mismatch'
+  callsReplayed: number
+  operationsReplayed: number
+  firstDifferenceCallId?: number
+  differenceReason?: string
+}>
+
 export type CoverageGap = Readonly<{
   requirementId: string
   reason: string
@@ -140,6 +164,7 @@ export type RunResult = Readonly<{
   verdict: 'passed' | 'failed' | 'inconclusive'
   progress: RunProgress
   coverage?: CoverageResult
+  replay?: ReplayRunTrace
 }>
 
 type Awaitable<T> = T | Promise<T>
@@ -150,4 +175,5 @@ export interface ExecutionTarget {
   nextOperation(step: StepProgress, progress: RunProgress): Awaitable<Result<Operation | null, Stop>>
   execute(operation: Operation, attempt: OperationAttempt): Awaitable<OperationOutcome>
   checkCoverage(progress: RunProgress): CoverageResult
+  replayTrace?(progress: RunProgress): ReplayRunTrace | undefined
 }

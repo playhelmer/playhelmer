@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canReuseOperation, createReplayKey, planReplayCalls, planReplayOperations, type ReplayCallFingerprint, type ReplayOperationFingerprint, type ReplayScope } from '../src/replay-cache.ts'
+import { canReuseOperation, createReplayKey, planReplayCalls, planReplayOperations, ReplayReuseWindow, replayTestPath, type ReplayCallFingerprint, type ReplayOperationFingerprint, type ReplayScope } from '../src/replay-cache.ts'
+import { closeReplaySuffixForStep } from '../src/petclinic/target.ts'
 
 const scope: ReplayScope = {
   tenant: 'clinic-demo', project: 'chromium', specPath: 'examples/petclinic/owner.spec.ts',
@@ -17,6 +18,16 @@ test('replay key includes test identity and compatibility scope', () => {
   assert.notEqual(createReplayKey(scope), createReplayKey({...scope, project: 'firefox'}))
   assert.notEqual(createReplayKey(scope), createReplayKey({...scope, testPath: ['register and verify']}))
   assert.notEqual(createReplayKey(scope), createReplayKey({...scope, environmentProfile: 'different-h2'}))
+})
+
+test('Playwright title path omits empty roots and the spec file title', () => {
+  assert.deepEqual(replayTestPath(['', 'examples/petclinic/owner.spec.ts', 'direct navigation', 'register owner'],
+    'examples/petclinic/owner.spec.ts'), ['direct navigation', 'register owner'])
+  const repeatedFileTitle = replayTestPath(['', 'owners', 'examples/petclinic/owner.spec.ts', 'register owner'],
+    'examples/petclinic/owner.spec.ts')
+  assert.deepEqual(repeatedFileTitle, ['owners', 'examples/petclinic/owner.spec.ts', 'register owner'])
+  assert.notEqual(createReplayKey({...scope, testPath: ['owners', 'examples/petclinic/owner.spec.ts', 'register owner']}),
+    createReplayKey({...scope, testPath: ['owners', 'register owner']}))
 })
 
 test('call text and test identity preserve normalization distinctions visible to Playwright', () => {
@@ -62,6 +73,39 @@ test('operation diff finds the first changed operation and tail deletion', () =>
     {kind: 'diverged', reusablePrefix: 1, firstDifference: 1, reason: 'operation-changed'})
   assert.deepEqual(planReplayOperations(operations, operations.slice(0, 1)),
     {kind: 'diverged', reusablePrefix: 1, firstDifference: 1, reason: 'operation-deleted'})
+})
+
+test('operation divergence monotonically invalidates the Encore call suffix', () => {
+  const saved: ReplayOperationFingerprint[] = [
+    {callId: 3, stepId: 'details', operationId: 'city', attemptId: 3, kind: 'expect-text', body: {expected: 'Sampletown'}, contract: {v: 1}, inputRefs: []},
+  ]
+  const changed = [{...saved[0]!, body: {expected: 'Newtown'}}]
+  assert.equal(planReplayOperations(saved, changed).kind, 'diverged')
+  const window = new ReplayReuseWindow(5)
+  assert.equal(window.canReuseCall(5), true)
+  // An operation difference in call 3 must prevent a later unchanged call 4
+  // from reopening its saved contract or operation suffix.
+  window.invalidateFrom(3)
+  assert.equal(window.limit, 2)
+  assert.equal(window.canReuseCall(2), true)
+  assert.equal(window.canReuseCall(3), false)
+  assert.equal(window.canReuseCall(4), false)
+  window.invalidateFrom(5)
+  assert.equal(window.limit, 2, 'later divergences cannot move the cutoff forward')
+})
+
+test('target step completion detects appended and deleted operations and closes later call reuse', () => {
+  const reuseWindow = new ReplayReuseWindow(4)
+  const added = closeReplaySuffixForStep(reuseWindow, 3, 2, 2, false)
+  assert.equal(added, 'operation-added', 'the saved operation list is exhausted while the step remains incomplete')
+  assert.equal(reuseWindow.canReuseCall(4), false)
+  assert.equal(closeReplaySuffixForStep(reuseWindow, 4, 1, 1, true), undefined)
+
+  const deletedWindow = new ReplayReuseWindow(4)
+  const deleted = closeReplaySuffixForStep(deletedWindow, 3, 3, 2, true)
+  assert.equal(deleted, 'operation-deleted', 'the step completed with a saved operation still unused')
+  assert.equal(deletedWindow.canReuseCall(4), false)
+  assert.equal(closeReplaySuffixForStep(deletedWindow, 3, 2, 2, true), undefined, 'matching saved operations may complete the step')
 })
 
 test('operation reuse requires current-run evidence and verified current preconditions', () => {

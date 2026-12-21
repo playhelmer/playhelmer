@@ -13,7 +13,7 @@ function reporterCase(root: string, result: ReturnType<typeof passingRun>['resul
   const runId = result.progress.runId
   const attachment = {name:'playhelmer-result', contentType:'application/json', body:Buffer.from(JSON.stringify({result,evidence}))}
   const testCase = {title:'register and verify an owner', id:'test-id-1', expectedStatus:'passed',
-    location:{file:'/repo/examples/petclinic/owner-registration.spec.ts'}, titlePath:()=>['register and verify an owner'],
+    location:{file:'/repo/examples/petclinic/owner-registration.spec.ts'}, titlePath:()=>['', 'chromium', 'examples/petclinic/owner-registration.spec.ts', 'register and verify an owner'],
     parent:{project:()=>({name:'chromium'})}, results:[{retry:0,status:playwrightStatus,attachments:[attachment]}]}
   const reporter = new ReplayReporter({artifactRoot:root,tenant:'petclinic-demo',environmentProfile:'local-h2-v1',targetVersion:'petclinic-v1'})
   reporter.onBegin({rootDir:'/repo'} as never, {allTests:()=>[testCase]} as never)

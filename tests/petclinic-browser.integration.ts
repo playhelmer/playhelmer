@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { chromium } from '@playwright/test'
+import { chromium, expect } from '@playwright/test'
 import { clinic, origin, owner } from '../spikes/clinic.ts'
 import { RunRecord } from '../src/evidence.ts'
 import { RunExecution } from '../src/execution.ts'
@@ -16,7 +16,9 @@ const search = '姓を使って登録した人を探す'
 const details = '詳細の氏名、住所、市、電話番号が登録時の入力に一致する'
 const changedDetails = '詳細の氏名、住所、市、電話番号を照合し、市は Newtown と一致することを確認する'
 const mode = process.env.CLINIC_BROWSER_CASE ?? 'normal'
-const assertionText = mode === 'changed-expectation' ? changedDetails : details
+const countAssertionText = '検索結果は一件で、' + details
+const assertionText = mode === 'changed-expectation' ? changedDetails
+  : mode.startsWith('count-assertion-') || mode === 'search-multiple-results' || mode === 'search-malformed-results' ? countAssertionText : details
 const refs = Object.keys(owner).map(inputId => ({callId: 1, inputId}))
 const inputs = Object.entries(owner).map(([id, value]) => {
   const start = register.indexOf(value)
@@ -27,10 +29,18 @@ function draft(quote: string, predicate: string, inputRefs: IntentDraft['instruc
     instructions: [{predicate, quote, span: {start: 0, end: quote.length}, inputRefs}]}
 }
 const changedCityStart = changedDetails.indexOf('Newtown')
+const countUniqueText = '検索結果は一件で'
+const countUniqueEnd = countUniqueText.length
+const countDetailsStart = countAssertionText.indexOf(details)
+const detailDraft = mode === 'changed-expectation' ? draft(changedDetails, 'details', refs.filter(ref => ref.inputId !== 'city'),
+  [{id: 'city', field: 'city', value: 'Newtown', quote: 'Newtown', span: {start: changedCityStart, end: changedCityStart + 7}}])
+  : draft(details, 'details', refs)
+const countDraft: IntentDraft = {unsupported: [], inputs: [], expectedValues: [], instructions: [
+  {predicate: 'unique', quote: countUniqueText, span: {start: 0, end: countUniqueEnd}, inputRefs: []},
+  {predicate: 'details', quote: details, span: {start: countDetailsStart, end: countDetailsStart + details.length}, inputRefs: refs},
+]}
 const drafts = [draft(register, 'register', refs), draft(search, 'search', refs.filter(ref => ref.inputId === 'lastName')),
-  mode === 'changed-expectation' ? draft(changedDetails, 'details', refs.filter(ref => ref.inputId !== 'city'),
-    [{id: 'city', field: 'city', value: 'Newtown', quote: 'Newtown', span: {start: changedCityStart, end: changedCityStart + 7}}])
-    : draft(details, 'details', refs)]
+  mode.startsWith('count-assertion-') || mode === 'search-multiple-results' || mode === 'search-malformed-results' ? countDraft : detailDraft]
 type Choice =
   | {role: 'link' | 'button'; name: string}
   | {role: 'textbox'; name: string; field: keyof typeof owner}
@@ -71,6 +81,7 @@ try {
       details: [{role: 'row', name: 'Name', field: 'name'}, {role: 'row', name: 'Address', field: 'address'},
         {role: 'row', name: 'City', field: 'city'}, {role: 'row', name: 'Telephone', field: 'telephone'}],
     }
+    if (mode.startsWith('count-assertion-')) choices.unique = []
     if (mode === 'outside') choices.absence = [{role: 'link', name: 'VETERINARIANS'}]
     if (mode === 'assert-click') choices.details = [{role: 'link', name: 'FIND OWNERS'}]
     let pending: BrowserProposal | undefined
@@ -78,6 +89,11 @@ try {
     const run: RunExecution = new RunExecution('integration', {
       prepareCall: (source, progress) => validateIntent(source, drafts[source.id - 1]!, progress),
       nextOperation: async step => {
+        if (step.id === 'unique' && step.operations.length === 0) {
+          const observation = await target.observe()
+          pending = {action: 'verify-search', observationId: observation.id}
+          return {ok: true, value: {id: observation.id, effect: 'read', observation: [observation.evidence]}}
+        }
         const choice = choices[step.id]?.[step.operations.length]
         if (!choice) return {ok: true, value: null}
         const observation = await target.observe()
@@ -94,7 +110,20 @@ try {
       execute: (operation, attempt) => {
         const progress = run.progress
         if (operation.effect === 'write') submission = {attempt, progress}
-        return target.execute(pending!, progress, attempt)
+        const comparison = pending?.action === 'compare' ? pending : undefined
+        const standardAssertion = (['assertion-mismatch', 'assertion-ambiguous', 'assertion-throw'].includes(mode) && comparison)
+          || (mode === 'count-assertion-throw' && pending?.action === 'verify-search') ? async () => {
+            if (mode === 'assertion-throw' || mode === 'count-assertion-throw') throw Error('injected assertion infrastructure failure')
+            if (!comparison) throw Error('Missing comparison proposal')
+            const labels = {name: 'Name', address: 'Address', city: 'City', telephone: 'Telephone'}
+            const field = comparison.field
+            const label = labels[field]
+            const expected = mode === 'changed-expectation' && field === 'city' ? 'Newtown'
+              : field === 'name' ? `${owner.firstName} ${owner.lastName}` : owner[field]
+            await expect(page.getByRole('row').filter({has: page.getByRole('rowheader', {name: label, exact: true})}))
+              .toHaveText(`${label} ${expected}`, {timeout: 300})
+          } : undefined
+        return target.execute(pending!, progress, attempt, standardAssertion)
       },
       checkCoverage: progress => target.environmentViolation
         ? {status: 'incomplete', gaps: [{requirementId: 'supported-environment', reason: target.environmentViolation}]}
@@ -108,17 +137,48 @@ try {
       await run.act(register)
       await run.act(search)
       const before = requests.length
+      if (mode === 'search-multiple-results' || mode === 'search-malformed-results') {
+        const response = await fetch(origin + '/owners/new', {method: 'POST', redirect: 'manual',
+          headers: {'content-type': 'application/x-www-form-urlencoded'},
+          body: new URLSearchParams({firstName: 'Mira', lastName: owner.lastName, address: '99 Other Road', city: 'Elsewhere', telephone: '2025550199'})})
+        assert.equal(response.status, 302, 'test setup adds a second matching owner')
+        await page.goto(origin + '/owners?lastName=' + encodeURIComponent(owner.lastName))
+        if (mode === 'search-malformed-results') await page.locator('#owners tbody').evaluate(body => body.remove())
+      }
       const detailUrl = page.url()
       const assigned = await fetch(detailUrl).then(response => response.text())
-      if (mode === 'mismatch') await page.getByRole('row', {name: /Sampletown/}).getByRole('cell').evaluate(cell => {
+      if (mode === 'mismatch' || mode === 'assertion-mismatch') await page.getByRole('row', {name: /Sampletown/}).getByRole('cell').evaluate(cell => {
         cell.textContent = 'Mismatch'
       })
-      if (mode === 'assert-click' || mode === 'mismatch' || mode === 'changed-expectation') await assert.rejects(run.assert(assertionText))
+      if (mode === 'assertion-ambiguous') await page.locator('table.table-striped').first().evaluate(table => {
+        const row = document.createElement('tr')
+        const header = document.createElement('th')
+        const value = document.createElement('td')
+        header.textContent = 'City'
+        value.textContent = 'Differenttown'
+        row.append(header, value)
+        table.querySelector('tbody')?.append(row)
+      })
+      if (mode === 'count-assertion-mismatch') await page.getByRole('heading', {name: 'Owner Information', exact: true}).evaluate(heading => {
+        const duplicate = document.createElement('h2')
+        duplicate.textContent = heading.textContent
+        heading.after(duplicate)
+      })
+      if (['assert-click', 'mismatch', 'changed-expectation', 'assertion-mismatch', 'assertion-ambiguous', 'assertion-throw', 'count-assertion-throw',
+        'search-multiple-results', 'search-malformed-results'].includes(mode)) {
+        await assert.rejects(run.assert(assertionText))
+      }
       else await run.assert(assertionText)
       assert.deepEqual(requests.slice(before).filter(request => request.method !== 'GET'), [])
       const final = await run.finish()
-      assert.equal(final.verdict, mode === 'assert-click' ? 'inconclusive' : mode === 'mismatch' || mode === 'changed-expectation' ? 'failed' : 'passed')
-      if (mode === 'mismatch' || mode === 'changed-expectation') assert.equal(final.progress.mismatch?.expectationId, 'city')
+      const expectedVerdict = ['assert-click', 'assertion-ambiguous', 'assertion-throw', 'count-assertion-throw', 'search-malformed-results'].includes(mode) ? 'inconclusive'
+        : mode === 'mismatch' || mode === 'changed-expectation' || mode === 'assertion-mismatch' || mode === 'search-multiple-results' ? 'failed' : 'passed'
+      assert.equal(final.verdict, expectedVerdict)
+      if (mode === 'mismatch' || mode === 'changed-expectation' || mode === 'assertion-mismatch') assert.equal(final.progress.mismatch?.expectationId, 'city')
+      if (mode === 'count-assertion-mismatch') assert.equal(final.progress.mismatch, undefined,
+        'duplicating an unrelated detail heading cannot disprove the single search result')
+      if (mode === 'search-multiple-results') assert.equal(final.progress.mismatch?.expectationId, 'single-result')
+      if (mode === 'search-malformed-results') assert.equal(final.progress.mismatch, undefined)
       assert.equal(await fetch(detailUrl).then(response => response.text()), assigned)
     }
     const expectRegistered = mode !== 'outside' && mode !== 'extra-page' && !failDispatch
@@ -147,9 +207,9 @@ try {
     assert.equal(target.statistics.requests, mode === 'outside' || mode === 'extra-page' ? 0 : 1)
     assert.equal(target.statistics.consumed, mode === 'outside' || mode === 'extra-page' ? 0 : 1)
     const result = await fetch(origin + '/owners?lastName=Helmerwick', {redirect: 'manual'})
-    assert.equal(result.status, expectRegistered ? 302 : 200)
-    if (expectRegistered) assert.match(result.headers.get('location') ?? '', /^\/owners\/\d+$/)
-    else assert.match(await result.text(), /has not been found/)
+    assert.equal(result.status, expectRegistered && mode !== 'search-multiple-results' && mode !== 'search-malformed-results' ? 302 : 200)
+    if (expectRegistered && mode !== 'search-multiple-results' && mode !== 'search-malformed-results') assert.match(result.headers.get('location') ?? '', /^\/owners\/\d+$/)
+    if (!expectRegistered) assert.match(await result.text(), /has not been found/)
     assert.equal(workers, 0)
     assert.equal(sockets, 0)
     const events = await RunRecord.read(root, 'integration')

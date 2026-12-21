@@ -78,7 +78,7 @@ export class PetclinicBrowser {
   #permit?: Permit
   #state: 'not-dispatched' | 'dispatching' | 'registered' | 'uncertain' = 'not-dispatched'
   #absence = false
-  #search?: {attempt: OperationAttempt; url: string; detail?: string}
+  #search?: {attempt: OperationAttempt; url: string; detail?: string; response?: {status: number; target?: string}}
   #registeredUrl?: string
   #stats = {requests: 0, consumed: 0, fetchCalls: 0, responses: 0}
   #busy = false
@@ -190,10 +190,14 @@ export class PetclinicBrowser {
         permit.response = new URL(location, req.url()).href
       }
       if (!post && this.#search?.url === req.url()) {
+        this.#search.response = {status: response.status(), ...(location ? {target: new URL(location, req.url()).href} : {})}
         if (response.status() === 302 && location) {
           const detail = new URL(location, req.url())
           if (/^\/owners\/\d+$/.test(detail.pathname)) this.#search.detail = detail.href
-        } else if (response.status() !== 200 || location) {
+          else this.#search = undefined
+        } else if (response.status() === 200 && !location) {
+          this.#search.detail = undefined
+        } else {
           this.#search = undefined
         }
       }
@@ -258,7 +262,8 @@ export class PetclinicBrowser {
     return structuredClone(this.#observation)
   }
 
-  async execute(proposal: BrowserProposal, progress: RunProgress, attempt: OperationAttempt): Promise<OperationOutcome> {
+  async execute(proposal: BrowserProposal, progress: RunProgress, attempt: OperationAttempt,
+    runStandardCode?: () => Promise<void>): Promise<OperationOutcome> {
     if (this.#busy || this.#closed) return {state: 'stopped', stop: {code: 'concurrent-operation', reason: 'Operation boundary is closed or busy'}}
     this.#busy = true
     let decision: EvidenceRef | undefined
@@ -266,6 +271,7 @@ export class PetclinicBrowser {
     const stop = (code: string, reason: string): OperationOutcome => ({
       state: this.#state === 'uncertain' ? 'uncertain' : 'stopped', stop: {code, reason}, ...(decision ? {evidence: [decision, ...(this.#blocked?.evidence ? [this.#blocked.evidence] : [])]} : {}),
     })
+    let operationStage = 'preconditions'
     try {
       const observation = this.#observation
       this.#observation = undefined
@@ -306,8 +312,8 @@ export class PetclinicBrowser {
           && plan?.expectations.includes(field) === true && instruction?.quote.includes(independent.quote) === true
       }
       if (allowed && proposal.action === 'verify-search') {
-        allowed = !!plan?.expectations.includes('single-result') && !!this.#registeredUrl
-          && this.#search?.detail === this.#registeredUrl && this.#page.url() === this.#registeredUrl
+        allowed = !!plan?.expectations.includes('single-result') && !!this.#registeredUrl && !!this.#search
+          && this.#search.url.includes(encodeURIComponent(this.#input.lastName))
         if (!allowed) denialCode = 'search-not-confirmed'
       } else if (allowed) {
         allowed = !!located && await located.locator.isVisible()
@@ -387,20 +393,95 @@ export class PetclinicBrowser {
       let postconditions: string[] = []
       let expectations: string[] = []
       if (proposal.action === 'fill' && located) {
-        await located.locator.fill(this.#input[proposal.field], {timeout: 10000})
+        operationStage = 'standard-fill'
+        if (runStandardCode) await runStandardCode()
+        else await located.locator.fill(this.#input[proposal.field], {timeout: 10000})
       } else if (proposal.action === 'compare' && located) {
+        operationStage = 'standard-expect-text'
+        let assertionError: unknown
+        if (runStandardCode) {
+          try { await runStandardCode() } catch (error) { assertionError = error }
+        }
+        const standardRowCount = await this.#page.getByRole('row').filter({
+          has: this.#page.getByRole('rowheader', {name: detailLabels[proposal.field], exact: true}),
+        }).count()
         const observed = normal(await located.locator.getByRole('cell').innerText({timeout: 1000}))
         const frozen = progress.calls[attempt.callId - 1]?.contract?.expectations?.find(item => item.id === proposal.field)
         const expected = frozen?.value ?? (proposal.field === 'name' ? `${this.#input.firstName} ${this.#input.lastName}` : this.#input[proposal.field])
-        evidence.push(await this.#event('comparison', {...attempt, field: proposal.field, observed, expected}))
-        if (observed !== normal(expected)) return {state: 'mismatch', expectationId: proposal.field, reason: 'The observed value differs from the expected input', evidence}
+        evidence.push(await this.#event('comparison', {...attempt, field: proposal.field, observed, expected,
+          standardRowCount, standardAssertion: assertionError ? 'threw' : 'completed'}))
+        if (standardRowCount !== 1) return stop('expectation-unverifiable', 'The standard Playwright locator did not identify exactly one detail row')
+        if (observed !== normal(expected)) return {state: 'mismatch', expectationId: proposal.field, reason: 'The observed value differs from the source-backed field expectation', evidence}
+        if (assertionError) return stop('expectation-unverifiable', 'The standard Playwright assertion threw before it could confirm the expected value')
         expectations = [proposal.field]
       } else if (proposal.action === 'verify-search') {
+        operationStage = 'standard-expect-count'
+        let assertionError: unknown
+        if (runStandardCode) {
+          try { await runStandardCode() } catch (error) { assertionError = error }
+        }
+        let observedCount: number | undefined
+        let proof: 'petclinic-single-owner-redirect' | 'petclinic-owner-results-table' | 'unverifiable-search-state'
+        let resultTableCount: number | undefined
+        let resultBodyCount: number | undefined
+        let resultRowCount: number | undefined
+        if (this.#search?.response?.status === 302 && this.#search.detail === this.#registeredUrl
+          && this.#search.response.target === this.#registeredUrl && this.#page.url() === this.#registeredUrl) {
+          // Petclinic redirects a one-row surname search directly to that owner's detail URL.
+          // The response is independent evidence; a duplicated detail heading is unrelated to result cardinality.
+          observedCount = 1
+          proof = 'petclinic-single-owner-redirect'
+        } else if (this.#search?.response?.status === 200 && !this.#search.response.target
+          && this.#page.url() === this.#search.url) {
+          proof = 'petclinic-owner-results-table'
+          const table = this.#page.locator('#owners')
+          resultTableCount = await table.count()
+          const bodies = table.locator(':scope > tbody')
+          resultBodyCount = await bodies.count()
+          const headerRows = await table.locator(':scope > thead > tr').count()
+          const headerCells = await table.locator(':scope > thead > tr > th').count()
+          if (resultTableCount !== 1 || resultBodyCount !== 1 || headerRows !== 1 || headerCells !== 5) {
+            proof = 'unverifiable-search-state'
+          } else {
+            const rows = bodies.locator(':scope > tr')
+            resultRowCount = await rows.count()
+            let validRows = true
+            for (let index = 0; index < resultRowCount; index++) {
+              const row = rows.nth(index)
+              const cells = await row.locator(':scope > td').count()
+              const ownerLinks = row.locator(':scope > td:first-child > a')
+              const linkCount = await ownerLinks.count()
+              const href = linkCount === 1 ? await ownerLinks.first().getAttribute('href') : null
+              if (cells !== 5 || linkCount !== 1 || !/^\/owners\/\d+$/.test(href ?? '')) {
+                validRows = false
+                break
+              }
+            }
+            if (validRows) observedCount = resultRowCount
+            else proof = 'unverifiable-search-state'
+          }
+        } else {
+          proof = 'unverifiable-search-state'
+        }
+        evidence.push(await this.#event('comparison', {...attempt, field: 'single-result', observed: observedCount === undefined ? 'unknown' : String(observedCount),
+          expected: '1', proof, searchRequestUrl: this.#search?.url ?? '', searchResponseStatus: this.#search?.response?.status ?? 'unknown',
+          searchResponseTarget: this.#search?.response?.target ?? '', resultTableCount: resultTableCount ?? 'unknown',
+          resultBodyCount: resultBodyCount ?? 'unknown', resultRowCount: resultRowCount ?? 'unknown',
+          standardAssertion: assertionError ? 'threw' : 'completed'}))
+        if (observedCount === undefined) return stop('expectation-unverifiable', 'The search response or result table structure cannot verify the result count')
+        if (observedCount !== 1) {
+          return {state: 'mismatch', expectationId: 'single-result', reason: 'The surname search did not resolve to exactly one owner', evidence}
+        }
+        if (assertionError) return stop('expectation-unverifiable', 'The generated assertion could not confirm the search result')
         expectations = ['single-result']
       } else if (proposal.action === 'click' && located) {
+        operationStage = 'standard-click'
         if (search) this.#search = {attempt, url: this.#origin + '/owners?lastName=' + encodeURIComponent(this.#input.lastName)}
         if (submission) this.#permit = {attempt, consumed: false}
-        try { await located.locator.click({timeout: 10000}) }
+        try {
+          if (runStandardCode) await runStandardCode()
+          else await located.locator.click({timeout: 10000})
+        }
         finally {
           const permit = this.#permit
           this.#permit = undefined
@@ -437,10 +518,12 @@ export class PetclinicBrowser {
       if (this.#unsupported) return stop('unsupported-environment', 'Unsupported browser feature observed: ' + this.#unsupported)
       if (this.blockedRequest) return stop('request-blocked', this.blockedRequest)
       return {state: 'confirmed', evidence, postconditions, expectations}
-    } catch {
+    } catch (error) {
       if (this.#state === 'dispatching') this.#state = 'uncertain'
       if (this.blockedRequest) return stop('request-blocked', this.blockedRequest)
-      return stop('operation-error', 'The operation could not be safely completed')
+      const type = error instanceof Error ? error.name : 'UnknownError'
+      await this.#event('operation-error', {...attempt, errorType: type, errorStage: operationStage}).catch(() => undefined)
+      return stop('operation-error', `The operation could not be safely completed (${type})`)
     } finally { this.#busy = false; this.#activeAttempt = undefined }
   }
 
