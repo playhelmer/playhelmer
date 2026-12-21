@@ -292,3 +292,17 @@ PLAYHELMER_CONTROLLED_ENCORE=replay npx playwright test examples/petclinic/owner
 P1追補後の品質ゲートは `npm run check` PASS、`npm run test:unit` 14/14 PASS、固定標準ブラウザーゲート4 PASS / 実モデル専用2 SKIP、`git diff --check` PASS。P1回帰の固定runnerは修正版3 PASS / 実モデル専用2 SKIP。resetを外したREDは `Proposal budget exhausted` と `inconclusive` で失敗し、resetを戻した同じ公開Encoreからの実行ではAI提案を確認してPASSした。
 
 P1追補の独立レビュー: **APPROVE、blocking findings なし**。reviewerは、公開Encore中の旧locator欠落から即時AI提案へ移ること、登録1件、5期待値、9件だけの旧operation再利用、current-runのoperation/evidence、新規H2の17操作・AI提案ゼロ再演を確認した。
+
+## PR #19 squash merge後の検証
+
+承認対象HEAD `61d0eb96ddc89d26446257a90b4c83100b233bf2` とmerge前develop `b0d1df58372f83ed311c3b94bb901542229fa25f` を照合後、PR #19をsquash mergeした。merge commit / post-merge develop HEAD は `9c4538607e8c05697fc2ce43d3e17d43e44b9867`（parent `b0d1df58372f83ed311c3b94bb901542229fa25f`）。固定環境は Node.js 24.22.3、Playwright 1.66.1 / Chromium Headless Shell 161.0.8219.4 rev 1260、Temurin JDK 17.0.21.1+2、Petclinic `3be767b4d6ebde5e331302c546d31a3e6884737c`。
+
+- `npm run check`: PASS。
+- `npm run test:unit`: PASS、14/14。
+- 固定標準ブラウザー試験: PASS 4、実モデル専用 SKIP 2。SKIPはPASSに加算しない。
+- `git diff --check`: PASS。
+- マージ後P1列の初回Encore公開: PASS、run `ed39b58f-b7ba-4c30-8f66-525a3c092132`。
+- 既存Encore locator欠落から即時AI引継ぎ: PASS、run `85ab4b27-5496-4907-be50-0e0da25b5038`。same Page、POST 1、元の5期待値、AIの `OWNERS NEXT` 操作がconfirmed、observation/evidenceが現在runに属することを確認。旧Encoreの再利用は先行9操作で止まった。復旧版revision `9c9ffe929b5a8faed6e9adfe3cc300417dc515c395a30698f5020942c99979b1` を公開。
+- 新規H2での復旧版再演: PASS、run `01c81efd-a8ef-43c7-9d61-733258663c59`、`encore / verified`、4 calls・17 operations、AI提案0件。API key unset。
+
+read-only判断は現行targetで未使用。将来これを返すtargetの追加時には、execution coreで後続の書き込みを拒否する制約を必須とする。グループ5は未着手。
