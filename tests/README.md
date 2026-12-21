@@ -211,6 +211,20 @@ RED証跡では、旧 `replayTestPath` に対してファイル名と同じ文�
 
 独立レビュー結果: **APPROVE、blocking findings なし**。operation 差分後の後続 call で保存契約だけが再利用される経路を初回レビューが blocking と指摘したため、共有再利用上限を導入し、operation 差分も call 差分と同じく後続 suffix を恒久的に閉じるよう修正。再レビューで target が利用する step-boundary 関数の追加・削除双方と、後続callの reuse window が閉じるテストを確認した。Playwright assertion 例外も、独立した値/件数観測で確定した不一致だけが `failed`、曖昧・検証不能状態は `inconclusive` になることを承認済み仕様と照合した。
 
+### PR #18 マージ後の最終検証
+
+PR #18 は承認対象 HEAD `5891ec1c1bfdf0ea5d6c84edd6418169fe9dd047` が PR head と一致し、基準 develop `fb623b14516e046d7b8397a3738422017e4ed91d` からの squash としてマージされた。GitHub のマージコミットは `b10b5e206c0899b9055a5e4e8b64cb4dc9af5390`。以下はすべてこのマージ後 develop 上の新しい実行であり、マージ前の検証結果とは分けている。
+
+- `npm run check`: 成功。
+- `npm run test:unit`: 成功（14/14 test files）。
+- `git diff --check`: 成功。
+- 固定 Node.js 24.22.3、Playwright 1.66.1 / Chromium Headless Shell 161.0.8219.4（rev 1260）、Temurin JDK 17.0.21.1+2、Petclinic commit `3be767b4d6ebde5e331302c546d31a3e6884737c` の標準 `npm test`: 権限付き実行コンテキストで4 PASS、実モデル専用2 SKIP。通常コンテキストの最初の実行は記録済みの `/proc/self/maps` / `sandbox_host_linux.cc` 権限エラーで失敗し、同じ固定構成・Playwright設定のまま既存README手順どおり権限付き実行で成功した。Chromium引数や品質ゲートは変更していない。API key は unset。
+- 制御応答による空キャッシュ初回: run `ec0af82c-b401-431d-977f-eab60fd616d7` で登録1件、期待値5件を検証し、Encore revision `2947d3debf195b89d448aec0b788d9db5daf0696b6b9ba7edc6402b2e8583ad6` を公開。
+- 同一revisionを使った新規H2再演: run `d22c8ae7-dd67-45c6-b508-3783a1d83e02` で登録1件、期待値5件を照合。詳細見出しを複製した状態でも検索証拠によるassertionを実行し、`encore / verified`、4 calls・17 operations。制御提案数は0で、モデル接続・API key読取・HTTP要求はいずれも0。
+- このマージ後実行では実モデル試験は標準ゲートでSKIPであり、別途の実モデル初回・再演の過去記録と混同しない。モデル出力の安定性は未評価のまま。
+
+グループ4の復旧機能（安全な送信結果確認、停止後のAI引継ぎ、復旧統合）は未着手で、タスク4.1以降に申し送る。
+
 ### 操作間で検索応答証拠を渡す Encore
 
 旧生成関数を直接実行すると、詳細見出しを二件と返す入力に対して `toHaveCount(1)` が失敗することを RED として再現した。新しい生成関数は見出しを参照せず、検索ボタンをクリックする前に現在のメインフレームの GET 応答を待機する。生成モジュールの直接実行回帰では、302 による一件確認、正しい構造の結果表二件による不一致、表構造の欠落、応答証拠の欠落と遷移による失効を確認した。Playwright API を模したテスト入力を使い、実ブラウザーの結果は下記に記録する。
