@@ -91,3 +91,12 @@ test('dependency checker catches a direct and transitive inverted dependency', (
   ])
 })
 
+test('shared contract and replay validation do not encode Petclinic expectation semantics', async () => {
+  const domain = await readFile(resolve('src/domain.ts'), 'utf8')
+  const replay = await readFile(resolve('src/replay.ts'), 'utf8')
+  for (const source of [domain, replay]) {
+    assert.doesNotMatch(source, /firstName|lastName|telephone|Sampletown|Newtown|市(?:が|は)/u)
+  }
+  assert.doesNotMatch(domain, /field:\s*'name'\s*\|\s*'address'\s*\|\s*'city'/u)
+})
+

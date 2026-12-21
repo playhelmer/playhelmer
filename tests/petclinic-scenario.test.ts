@@ -306,7 +306,21 @@ test('all four detail fields can be asserted in a single instruction', () => {
   const proposal = draft(text, [['unique', '検索結果は一件で'], ['details', '詳細の氏名、住所、市、電話番号が登録時の入力に一致する']])
   const result = validateIntent(source(3, 'assert', text), proposal, progress(calls))
   assert.equal(result.ok, true)
-  if (result.ok) assert.deepEqual(result.value.steps.at(-1)?.expectations, ['name', 'address', 'city', 'telephone'])
+  if (result.ok) {
+    assert.deepEqual(result.value.steps.at(-1)?.expectations, ['name', 'address', 'city', 'telephone'])
+    assert.deepEqual(result.value.expectations, [
+      {id: 'name', value: 'Mina Helmerwick', span: {start: text.indexOf('詳細'), end: text.length - 1}, quote: '詳細の氏名、住所、市、電話番号が登録時の入力に一致する',
+        inputRefs: [{callId: 1, inputId: 'firstName'}, {callId: 1, inputId: 'lastName'}]},
+      {id: 'address', value: '42 Test Lane', span: {start: text.indexOf('詳細'), end: text.length - 1}, quote: '詳細の氏名、住所、市、電話番号が登録時の入力に一致する',
+        inputRefs: [{callId: 1, inputId: 'address'}]},
+      {id: 'city', value: 'Sampletown', span: {start: text.indexOf('詳細'), end: text.length - 1}, quote: '詳細の氏名、住所、市、電話番号が登録時の入力に一致する',
+        inputRefs: [{callId: 1, inputId: 'city'}]},
+      {id: 'telephone', value: '2025550142', span: {start: text.indexOf('詳細'), end: text.length - 1}, quote: '詳細の氏名、住所、市、電話番号が登録時の入力に一致する',
+        inputRefs: [{callId: 1, inputId: 'telephone'}]},
+    ])
+    assert.ok(Object.isFrozen(result.value.expectations?.[0]?.inputRefs))
+    assert.ok(Object.isFrozen(result.value.expectations?.[0]?.inputRefs?.[0]))
+  }
 })
 
 test('missing proposed input provenance and references are explicitly rejected', () => {
@@ -414,7 +428,7 @@ test('freezes a source-cited independent city expectation without replacing the 
   assert.equal(result.ok, true, JSON.stringify(result))
   if (!result.ok) return
   assert.equal(calls[0]!.contract!.inputs?.find(input => input.id === 'city')?.value, 'Sampletown')
-  assert.deepEqual(result.value.expectations, [{id: 'city', field: 'city', value: 'Newtown', quote: 'Newtown', span: {start, end: start + 7}}])
+  assert.deepEqual(result.value.expectations, [{id: 'city', value: 'Newtown', quote: 'Newtown', span: {start, end: start + 7}}])
   const completedRun = completed(source(3, 'assert', text), proposal, calls)
   calls.push(completedRun)
   const otherFields = '詳細の氏名と住所が登録時の入力に一致する'
@@ -436,5 +450,5 @@ test('rejects an expected value with missing, altered, or unrelated source prove
   const oldInputFallback: IntentDraft = {...proposal, expectedValues: [], instructions: [{...proposal.instructions[0]!, inputRefs: [{callId: 1, inputId: 'city'}]}]}
   assert.equal(validateIntent(source(3, 'assert', text), oldInputFallback, progress(calls)).ok, false)
   assert.equal(validateIntent(source(3, 'assert', text), {...proposal, expectedValues: [{...proposal.expectedValues![0]!, quote: 'Sampletown'}]}, progress(calls)).ok, false)
-  assert.equal(validateIntent(source(3, 'assert', text), {...proposal, expectedValues: [{...proposal.expectedValues![0]!, field: 'address'}]}, progress(calls)).ok, false)
+  assert.equal(validateIntent(source(3, 'assert', text), {...proposal, expectedValues: [{...proposal.expectedValues![0]!, field: 'address' as 'city'}]}, progress(calls)).ok, false)
 })

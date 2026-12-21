@@ -6,10 +6,17 @@ import type {
 
 /** Only these MVP meanings are supported; unrecognised wording must stop the run. */
 export type Predicate = 'absence' | 'open-form' | 'register' | 'search' | 'unique' | 'name-address' | 'city-phone' | 'details' | 'detail-name' | 'detail-address' | 'detail-city' | 'detail-phone'
+export type TargetExpectationDraft = Readonly<{
+  id: string
+  field: 'city'
+  value: string
+  span: SourceSpan
+  quote: string
+}>
 export type IntentDraft = Readonly<{
   instructions: readonly Readonly<{ predicate: string; quote: string; span: SourceSpan; inputRefs: readonly InputReference[] }>[]
   inputs: readonly ContractInput[]
-  expectedValues?: readonly ContractExpectation[]
+  expectedValues?: readonly TargetExpectationDraft[]
   unsupported: readonly string[]
 }>
 
@@ -156,6 +163,18 @@ export function validateIntent(source: CallSource, draft: IntentDraft, progress:
     }
     expectedIds.add(expected.id)
   }
+  const frozenExpectations: ContractExpectation[] = local.flatMap(predicate => {
+    if (!details.has(predicate)) return []
+    const instruction = draft.instructions.find(item => item.predicate === predicate)!
+    return stepFor[predicate].expectations.map(id => {
+      const independent = expectedValues.find(item => item.id === id)
+      const value = independent?.value ?? (id === 'name' ? `${fields.firstName} ${fields.lastName}` : fields[id as keyof typeof fields])
+      const inputIds: readonly (keyof typeof fields)[] = id === 'name' ? ['firstName', 'lastName'] : [id as keyof typeof fields]
+      const inputRefs = independent ? [] : inputIds.map(inputId => ({callId: registration!, inputId}))
+      return {id, value, span: independent?.span ?? instruction.span, quote: independent?.quote ?? instruction.quote,
+        ...(inputRefs.length ? {inputRefs} : {})}
+    })
+  })
   const instructions: Instruction[] = []
   for (const item of draft.instructions) {
     const predicate = item.predicate as Predicate
@@ -166,13 +185,18 @@ export function validateIntent(source: CallSource, draft: IntentDraft, progress:
       span: {...item.span}, quote: item.quote, stepIds: implicitAbsence && predicate === 'register' ? ['absence', 'register'] : [predicate], ...(inputRefs.length ? {inputRefs} : {})})
   }
 
-  return {ok: true, value: freezeContract({instructions, inputs, ...(expectedValues.length ? {expectations: expectedValues.map(value => ({...value, span: {...value.span}}))} : {}),
+  return {ok: true, value: freezeContract({instructions, inputs, ...(frozenExpectations.length ? {expectations: frozenExpectations.map(value => ({...value, span: {...value.span}}))} : {}),
     steps: planned.map(predicate => structuredClone(stepFor[predicate]))})}
 }
 
 function freezeContract(contract: RunContract): RunContract {
   for (const input of contract.inputs ?? []) { Object.freeze(input.span); Object.freeze(input) }
-  for (const expectation of contract.expectations ?? []) { Object.freeze(expectation.span); Object.freeze(expectation) }
+  for (const expectation of contract.expectations ?? []) {
+    Object.freeze(expectation.span)
+    for (const ref of expectation.inputRefs ?? []) Object.freeze(ref)
+    if (expectation.inputRefs) Object.freeze(expectation.inputRefs)
+    Object.freeze(expectation)
+  }
   for (const instruction of contract.instructions) {
     Object.freeze(instruction.span)
     for (const ref of instruction.inputRefs ?? []) Object.freeze(ref)
@@ -201,7 +225,11 @@ export function checkCoverage(progress: RunProgress): CoverageResult {
     if (!isDeepStrictEqual(contract.steps.map(step => step.id), call.steps.map(step => step.id))) {
       gaps.push({requirementId: 'sequence', reason: 'Call progress does not match its contract', callId: call.source.id})
     }
-    const draft: IntentDraft = {unsupported: [], inputs: contract.inputs ?? [], ...(contract.expectations ? {expectedValues: contract.expectations} : {}), instructions: contract.instructions.map(item => ({
+    const independentExpectedValues: TargetExpectationDraft[] = (contract.expectations ?? [])
+      .filter(item => item.id === 'city' && item.inputRefs === undefined)
+      .map(item => ({id: item.id, field: 'city', value: item.value, span: item.span, quote: item.quote}))
+    const draft: IntentDraft = {unsupported: [], inputs: contract.inputs ?? [],
+      ...(independentExpectedValues.length ? {expectedValues: independentExpectedValues} : {}), instructions: contract.instructions.map(item => ({
       predicate: item.stepIds.length === 2 && item.stepIds[0] === 'absence' && item.stepIds[1] === 'register'
         ? 'register' : item.stepIds.length === 1 ? item.stepIds[0]! : '', quote: item.quote, span: item.span, inputRefs: item.inputRefs ?? [],
     }))}

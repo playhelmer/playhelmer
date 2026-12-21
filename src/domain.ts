@@ -15,10 +15,10 @@ export type ContractInput = Readonly<{
 
 export type ContractExpectation = Readonly<{
   id: string
-  field: 'name' | 'address' | 'city' | 'telephone'
   value: string
   span: SourceSpan
   quote: string
+  inputRefs?: readonly InputReference[]
 }>
 
 export type Instruction = Readonly<{

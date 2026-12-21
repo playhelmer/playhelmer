@@ -12,11 +12,23 @@ const calls: ReplayCallFingerprint[] = [
   {id: 2, kind: 'assert', text: 'Name is Mira', contractVersion: 'target-v1', priorContracts: ['c1'], inputRefs: [{callId: 1, inputId: 'name'}]},
 ]
 
-test('replay key includes normalized test identity and compatibility scope', () => {
+test('replay key includes test identity and compatibility scope', () => {
   assert.equal(createReplayKey(scope), createReplayKey({...scope, specPath: 'examples\\petclinic\\owner.spec.ts'}))
   assert.notEqual(createReplayKey(scope), createReplayKey({...scope, project: 'firefox'}))
   assert.notEqual(createReplayKey(scope), createReplayKey({...scope, testPath: ['register and verify']}))
   assert.notEqual(createReplayKey(scope), createReplayKey({...scope, environmentProfile: 'different-h2'}))
+})
+
+test('call text and test identity preserve normalization distinctions visible to Playwright', () => {
+  const composed = 'Caf\u00e9'
+  const decomposed = 'Cafe\u0301'
+  assert.notEqual(createReplayKey({...scope, testPath: [composed]}), createReplayKey({...scope, testPath: [decomposed]}))
+  assert.notEqual(createReplayKey({...scope, specPath: `examples/${composed}.spec.ts`}),
+    createReplayKey({...scope, specPath: `examples/${decomposed}.spec.ts`}))
+  const newlineEquivalent = [{...calls[0]!, text: calls[0]!.text.replace(/\r\n/g, '\n')}, calls[1]!]
+  assert.deepEqual(planReplayCalls(calls, newlineEquivalent), {kind: 'match', reusablePrefix: 2})
+  assert.deepEqual(planReplayCalls([{...calls[0]!, text: composed}], [{...calls[0]!, text: decomposed}]),
+    {kind: 'diverged', reusablePrefix: 0, firstDifference: 0, reason: 'call-changed'})
 })
 
 test('call diff invalidates from first changed call and detects a deleted tail', () => {

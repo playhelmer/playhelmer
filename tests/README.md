@@ -109,4 +109,39 @@ PR #16 マージ後の develop に追従した統合ツリーで `npm run check`
 
 Petclinic の全7種の field-value assertion パターン（`detail-name`、`name-address`、`city-phone`、`details`、`detail-address`、`detail-city`、`detail-phone`）を再演 candidate で検証した。複数期待を含む指示では、指示全体の参照計画が期待 ID 群の許可参照列と一致したうえで、各 descriptor は自分の field に属する参照値だけを判定に使う。値の取り違え、参照の欠落・重複・順序変更・余計な参照・誤った出典を拒否し、独立 city 期待と他項目の登録入力参照を同一指示に混在させたケースは受理する。Petclinic の検索一件判定 `single-result` / `verify-search` を標準 Playwright 再演 descriptor に写す機能は未実装で、3.5の統合対象として残す。
 
-PR #16 の active revision 欠損修正を develop にマージした後のブラウザー統合は未検証。今回の `npm test` 再実行は Chromium が `/proc/self/maps` を読めず起動に失敗し、ブラウザー4件が失敗、実モデル試験2件が skip した。この結果を成功とは扱わず、3.5 の必須再検証として修正後 develop で再実行する。
+PR #16 の active revision 欠損修正を develop にマージした後の初回・制限付きコマンド実行では Chromium が `/proc/self/maps` を読めず起動に失敗し、ブラウザー4件が失敗、実モデル試験2件が skip した。この初回結果は成功とは扱わず、権限付き再実行の結果と区別して以下に記録する。
+
+## Chromium 起動権限の切り分けと再実行
+
+今回の Cloud 環境では Node.js 24.22.3、Playwright 1.66.1、Chromium Headless Shell 161.0.8219.4（rev 1260）が過去の成功記録と一致し、Chromium 実行ファイルもユーザー所有で実行可能（`0755`）だった。一方、最初の実行コンテキストは UID 1000、`NoNewPrivs=1`、seccomp 有効、capability なしで、`unshare --user --map-root-user --net` も `/proc/self/uid_map` の読み取り専用エラーで開始できなかった。JDK 17 と Petclinic JAR は初期状態で未設定・未配置だった。
+
+固定 Temurin JDK 17.0.21.1+2 と Petclinic commit `3be767b4d6ebde5e331302c546d31a3e6884737c` の JAR を用意し、Playwright の起動引数を変更せず同じテストを再実行した。通常の制限付きコマンド実行では Chromium が `/proc/self/maps` を読めず `sandbox_host_linux.cc` で `Operation not permitted` となった。承認済みの権限付きコマンド実行では同じ固定 Chromium と同じ引数で起動・終了し、標準 `npm test` は4件 PASS、実モデル試験2件 SKIP になった。成功ログにも maps の診断警告は出たが、致命終了は発生しなかった。この差から、今回の失敗原因はブラウザー版や実行ファイルのモードではなく、コマンド実行コンテキストが Chromium の起動時に必要とする `/proc` / sandbox-host 処理を許さないことと判断した。Playwright の品質ゲート、Chromium 引数、seccomp、名前空間設定は変更していない。
+
+新しい作業環境では次の手順でアプリ側の固定条件を準備する。`JAVA_HOME` は Temurin 17.0.21.1+2、ブラウザーは lockfile に固定された Playwright 1.66.1 の headless shell を使う。
+
+```sh
+unset OPENAI_API_KEY DIAGNOSTIC_CHROMIUM
+npm ci
+npx playwright install --only-shell chromium
+
+export JAVA_HOME=/path/to/temurin-17.0.21.1+2
+export PATH="$JAVA_HOME/bin:$PATH"
+clinic_dir=$(mktemp -d)
+git clone --no-checkout https://github.com/spring-projects/spring-petclinic.git "$clinic_dir"
+git -C "$clinic_dir" checkout --detach 3be767b4d6ebde5e331302c546d31a3e6884737c
+(cd "$clinic_dir" && ./mvnw -DskipTests package)
+export PETCLINIC_JAR="$clinic_dir/target/spring-petclinic-4.0.0-SNAPSHOT.jar"
+npm test
+```
+
+Chromium の smoke が通常のコマンド実行コンテキストで上記 `/proc/self/maps` エラーにより起動できない場合、起動オプションや品質ゲートを変えず、実行環境が許可する権限付きテスト実行コンテキストで同じ `npm test` を再実行する。権限付き実行も利用できない環境ではブラウザー統合は未検証として扱い、環境管理者に Chromium の `/proc/self/maps` 読み取りと sandbox-host 起動を許すテスト実行コンテキストを依頼する。名前空間作成の失敗を無視して `spikes/isolated.sh` を直接実行してはならない。
+
+## PR #17 追加独立レビュー指摘の修正
+
+追加レビューの4指摘はすべて妥当だった。承認済み設計どおり、`ContractExpectation` は対象非依存の ID・値・本文出典・入力参照にし、Petclinic の解釈、氏名の合成、field と値の対応は `src/petclinic/scenario.ts` と対象ブラウザー側で確定する。共通 `src/replay.ts` は凍結期待値との完全一致、出典範囲、参照の構造と対応列だけを検証し、日本語文法やPetclinic field 名を持たない。期待値ごとの入力参照を凍結しているため、同じ指示にある別期待値の有効な参照がその照合を妨げず、別値や出典変更も通さない。
+
+RED 証跡では、新しい境界テストが `src/domain.ts` の Petclinic field union と `src/replay.ts` の Petclinic 固有参照・構文を検出した。Unicode回帰はNFC/NFDの異なる試験名が同じキーになって失敗し、候補版テストは `scope.formatVersion: 2` に対して candidate v1 を `hit` と誤認するのを検出した。PR head時点の `loadReplay` を一時モジュールとして実行した負例では、candidate 欠落と sourceResult 欠落の両方が `TypeError` を投げた。修正後は本文のCRLF/LFのみ等価、Unicode合成形の異なる本文・試験名・相対パスは別として扱う。欠落・破損したcandidate/sourceResultは例外ではなく `invalid-candidate` を返す。
+
+修正後の `npm run check`、`npm run test:unit`（14/14）、`git diff --check` は成功。既存の7つのPetclinic期待値パターン、誤値・部分値・誤出典・並べ替え・重複・余計な参照・他項目値の拒否、および独立期待値と他項目参照の混在を維持した。固定 Temurin JDK 17.0.21.1+2、Chromium Headless Shell 161.0.8219.4、Petclinic commit `3be767b4d6ebde5e331302c546d31a3e6884737c` で権限付きテスト実行コンテキストから `npm test` を実行し、4件 PASS、実モデル2件 SKIP。API key を unset しており実モデル要求数は0。これは標準ブラウザー統合の結果であり、3.5のEncore実再演は未実装・未検証。
+
+独立レビューは4指摘の修正に重大な残りなしと判定した。共通コアが入力参照から期待値の意味を再計算しない点は設計上の責務境界であり、Petclinic target の契約検証と保存済み authoritative run に依存する。GitHub Actions とcombined statusは未設定のため、CI成功とは記録しない。

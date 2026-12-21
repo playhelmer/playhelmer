@@ -26,7 +26,7 @@ export type ReplayDiff =
   | Readonly<{ kind: 'diverged'; reusablePrefix: number; firstDifference: number; reason: 'call-added' | 'call-deleted' | 'call-changed' | 'operation-added' | 'operation-deleted' | 'operation-changed' }>
 
 function canonicalPath(path: string): string {
-  return path.replaceAll('\\', '/').replace(/^\.\//, '').normalize('NFC')
+  return path.replaceAll('\\', '/').replace(/^\.\//, '')
 }
 
 function validString(value: unknown): value is string {
@@ -39,14 +39,13 @@ export function createReplayKey(scope: ReplayScope): string {
     || !Array.isArray(scope.testPath) || !scope.testPath.length || !scope.testPath.every(validString)
     || !validString(scope.environmentProfile) || !Number.isSafeInteger(scope.formatVersion) || scope.formatVersion < 1
     || !validString(scope.targetVersion)) throw new TypeError('Invalid replay scope')
-  const key = [scope.tenant.normalize('NFC'), scope.project.normalize('NFC'), canonicalPath(scope.specPath),
-    scope.testPath.map(item => item.normalize('NFC')), scope.environmentProfile.normalize('NFC'),
-    scope.formatVersion, scope.targetVersion.normalize('NFC')]
+  const key = [scope.tenant, scope.project, canonicalPath(scope.specPath),
+    [...scope.testPath], scope.environmentProfile, scope.formatVersion, scope.targetVersion]
   return createHash('sha256').update(JSON.stringify(key)).digest('hex')
 }
 
 function normalizeText(text: string): string {
-  return text.replace(/\r\n?/g, '\n').normalize('NFC')
+  return text.replace(/\r\n?/g, '\n')
 }
 
 function validCalls(calls: readonly ReplayCallFingerprint[]): boolean {
@@ -159,11 +158,20 @@ export function loadReplay(currentCalls: readonly ReplayCallFingerprint[], scope
   if (!version) return {kind: 'miss', reason: 'no-version'}
   try { createReplayKey(version.scope) } catch { return {kind: 'invalid', reason: 'invalid-scope'} }
   if (createReplayKey(scope) !== createReplayKey(version.scope)) return {kind: 'miss', reason: 'scope-mismatch'}
-  if (version.candidate.runId !== version.sourceResult.progress.runId
-    || !validateReplayCandidate(version.candidate, version.sourceResult).ok) return {kind: 'invalid', reason: 'invalid-candidate'}
   try {
-    const diff = planReplayCalls(candidateCalls(version.candidate, scope.targetVersion), currentCalls)
-    return {kind: 'hit', candidate: structuredClone(version.candidate), reusablePrefix: diff.reusablePrefix,
+    const candidate: unknown = version.candidate
+    const sourceResult: unknown = version.sourceResult
+    if (!candidate || typeof candidate !== 'object' || !sourceResult || typeof sourceResult !== 'object'
+      || !('progress' in sourceResult) || !sourceResult.progress || typeof sourceResult.progress !== 'object'
+      || !('runId' in sourceResult.progress) || typeof sourceResult.progress.runId !== 'string') {
+      return {kind: 'invalid', reason: 'invalid-candidate'}
+    }
+    const stored = candidate as ReplayCandidate
+    const authoritative = sourceResult as RunResult
+    if (stored.formatVersion !== scope.formatVersion || stored.runId !== authoritative.progress.runId
+      || !validateReplayCandidate(stored, authoritative).ok) return {kind: 'invalid', reason: 'invalid-candidate'}
+    const diff = planReplayCalls(candidateCalls(stored, scope.targetVersion), currentCalls)
+    return {kind: 'hit', candidate: structuredClone(stored), reusablePrefix: diff.reusablePrefix,
       ...(diff.kind === 'diverged' ? {firstDifference: diff.firstDifference} : {})}
   } catch { return {kind: 'invalid', reason: 'invalid-candidate'} }
 }

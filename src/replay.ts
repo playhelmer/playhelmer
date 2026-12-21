@@ -41,15 +41,16 @@ export type ReplayResult<T> = { ok: true; value: T } | { ok: false; error: Repla
 const failure = (code: ReplayError['code'], reason: string): ReplayResult<never> => ({ ok: false, error: { code, reason } })
 const safeName = (name: unknown): name is string => typeof name === 'string' && name.trim().length > 0 && name.length <= 500
 const safeId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9._:-]{1,200}$/.test(id)
-const expectationInputIds = new Map<string, readonly string[]>([
-  ['name', ['firstName', 'lastName']], ['address', ['address']], ['city', ['city']], ['telephone', ['telephone']],
-])
-const expectationLabels = new Map<string, string>([
-  ['name', 'Name'], ['address', 'Address'], ['city', 'City'], ['telephone', 'Telephone'],
-])
 const exactKeys = (value: object, keys: readonly string[]) => {
   const actual = Object.keys(value).sort()
   return actual.length === keys.length && actual.every((key, index) => key === [...keys].sort()[index])
+}
+function validInputReferences(value: unknown): value is readonly {callId: number; inputId: string}[] {
+  return Array.isArray(value) && value.every(ref => !!ref && typeof ref === 'object' && exactKeys(ref, ['callId', 'inputId'])
+    && Number.isSafeInteger(ref.callId) && ref.callId > 0 && safeId(ref.inputId))
+}
+function validOptionalInputReferences(value: unknown): boolean {
+  return value === undefined || validInputReferences(value)
 }
 
 function inputFor(calls: readonly CallProgress[], ref: { callId: number; inputId: string }): ContractInput | undefined {
@@ -58,49 +59,18 @@ function inputFor(calls: readonly CallProgress[], ref: { callId: number; inputId
   return source.contract?.inputs?.find(input => input.id === ref.inputId)
 }
 
-function sourceLiteralValue(expectationId: string, text: string): string | undefined {
-  const label = expectationLabels.get(expectationId)
-  if (!label) return undefined
-  // Bind the exact full value to the expected field label; do not accept a
-  // value merely because it appears after an unrelated field's "is" clause.
-  const match = new RegExp(`^${label}\\s+is\\s+(.+?)\\s*[.!?]?$`, 'iu').exec(text)
-  return match?.[1]?.trim()
-}
-
-function referencePlanMatches(expectation: RunContract['instructions'][number], contract: RunContract, stepId: string,
-  calls: readonly CallProgress[]): boolean {
-  const contractStep = contract.steps.find(step => step.id === stepId)
-  if (!contractStep) return false
-  const independentIds = new Set((contract.expectations ?? []).map(item => item.id))
-  const expectedIds: string[] = []
-  for (const id of contractStep.expectations) {
-    if (independentIds.has(id)) continue
-    const allowed = expectationInputIds.get(id)
-    if (!allowed) return false
-    expectedIds.push(...allowed)
-  }
-  const references = expectation.inputRefs ?? []
-  if (!references.length) return true
-  if (references.length !== expectedIds.length
-    || !references.every((reference, index) => reference.inputId === expectedIds[index])) return false
-  const values = references.map(reference => inputFor(calls, reference))
-  if (values.some(value => !value)) return false
-  for (let index = 0; index < references.length; index++) {
-    if (references[index]!.inputId === 'firstName') {
-      const next = references[index + 1]
-      if (!next || next.inputId !== 'lastName' || next.callId !== references[index]!.callId) return false
-    }
-  }
-  return true
-}
-
 function validContractReferences(calls: readonly CallProgress[]): boolean {
-  return calls.every(call => call.contract?.instructions.every(instruction => (instruction.inputRefs ?? []).every(ref => {
+  return calls.every(call => {
+    if (!call.contract) return false
+    const references = [...call.contract.instructions.flatMap(instruction => instruction.inputRefs ?? []),
+      ...(call.contract.expectations ?? []).flatMap(expectation => expectation.inputRefs ?? [])]
+    return references.every(ref => {
     const source = calls[ref.callId - 1]
     const input = inputFor(calls, ref)
     return !!source && ref.callId <= call.source.id && !!input && input.span.start >= 0 && input.span.end <= source.source.text.length
       && source.source.text.slice(input.span.start, input.span.end) === input.quote
-  })) ?? false)
+    })
+  })
 }
 
 function isValidContract(source: CallProgress['source'], contract: RunContract): boolean {
@@ -114,6 +84,7 @@ function isValidContract(source: CallProgress['source'], contract: RunContract):
   if (stepIds.some(id => !safeId(id)) || new Set(stepIds).size !== stepIds.length) return false
   for (const instruction of instructions) {
     if (!exactKeys(instruction, instruction.inputRefs ? ['kind', 'span', 'quote', 'stepIds', 'inputRefs'] : ['kind', 'span', 'quote', 'stepIds'])
+      || !validOptionalInputReferences(instruction.inputRefs)
       || !exactKeys(instruction.span, ['start', 'end'])
       || !['precondition', 'action', 'expectation'].includes(instruction.kind) || !safeName(instruction.quote)
       || !Number.isInteger(instruction.span.start) || !Number.isInteger(instruction.span.end)
@@ -130,22 +101,30 @@ function isValidContract(source: CallProgress['source'], contract: RunContract):
   }
   if (new Set((contract.inputs ?? []).map(input => input.id)).size !== (contract.inputs ?? []).length) return false
   const expectations = contract.expectations ?? []
-  if (!Array.isArray(expectations) || expectations.length > 1) return false
-  const literalCityValues = instructions.flatMap(item => {
-    const match = /市(?:が|は) ([^\s。、，,.]{1,80}) と一致することを確認する/u.exec(item.quote)
-    return match ? [{item, value: match[1]!}] : []
-  })
-  if (literalCityValues.length !== expectations.length) return false
+  if (!Array.isArray(expectations)) return false
+  const expectationIds = new Set<string>()
   for (const expectation of expectations) {
-    if (!exactKeys(expectation, ['id', 'field', 'value', 'span', 'quote']) || expectation.id !== 'city'
-      || expectation.field !== 'city' || !safeName(expectation.value) || expectation.value !== expectation.quote
+    if (!exactKeys(expectation, expectation.inputRefs ? ['id', 'value', 'span', 'quote', 'inputRefs'] : ['id', 'value', 'span', 'quote'])
+      || !safeId(expectation.id) || expectationIds.has(expectation.id)
+      || !safeName(expectation.value) || !safeName(expectation.quote)
       || !expectation.span || !exactKeys(expectation.span, ['start', 'end'])
       || !Number.isInteger(expectation.span.start) || !Number.isInteger(expectation.span.end)
       || expectation.span.start < 0 || expectation.span.end <= expectation.span.start
       || expectation.span.end > source.text.length || source.text.slice(expectation.span.start, expectation.span.end) !== expectation.quote
-      || !literalCityValues.some(({item, value}) => value === expectation.value && !item.inputRefs?.some(ref => ref.inputId === 'city')
-        && item.kind === 'expectation' && item.stepIds.some(stepId => steps.find(step => step.id === stepId)?.expectations.includes(expectation.id))
-        && item.quote.includes(expectation.quote))) return false
+      || !validOptionalInputReferences(expectation.inputRefs)
+      || !steps.some(step => step.expectations.includes(expectation.id))
+      || !instructions.some(instruction => instruction.kind === 'expectation' && instruction.stepIds.some(stepId =>
+        steps.some(step => step.id === stepId && step.expectations.includes(expectation.id)))
+        && instruction.span.start <= expectation.span.start && instruction.span.end >= expectation.span.end)) return false
+    expectationIds.add(expectation.id)
+  }
+  for (const instruction of instructions) {
+    if (instruction.kind !== 'expectation') continue
+    const expectedReferences = instruction.stepIds.flatMap(stepId => {
+      const step = steps.find(item => item.id === stepId)
+      return step?.expectations.flatMap(id => expectations.find(item => item.id === id)?.inputRefs ?? []) ?? []
+    })
+    if (!isDeepStrictEqual(instruction.inputRefs ?? [], expectedReferences)) return false
   }
   return steps.every(step => exactKeys(step, ['id', 'postconditions', 'expectations'])
     && Array.isArray(step.postconditions) && Array.isArray(step.expectations)
@@ -171,29 +150,10 @@ function validateAction(action: ReplayAction, operation: OperationProgress, call
     })()
   if (action.kind === 'expect-text') {
     const contract = calls[callId - 1]?.contract
-    const expectation = contract?.instructions.find(item => item.kind === 'expectation' && item.stepIds.includes(step.id))
     const frozenExpectation = contract?.expectations?.find(item => item.id === action.expectationId)
-    const allReferences = expectation?.inputRefs ?? []
-    const allowedInputIds = expectationInputIds.get(action.expectationId)
-    const references = allReferences.filter(ref => allowedInputIds?.includes(ref.inputId) === true)
-    const inputs = references.map(ref => inputFor(calls, ref))
-    const inputIdsMatch = !!allowedInputIds && references.length === allowedInputIds.length
-      && references.every((ref, index) => ref.inputId === allowedInputIds[index])
-      && (action.expectationId !== 'name' || references[0]?.callId === references[1]?.callId)
-    const referencedValues = inputs.map(input => input ? String(input.value) : undefined)
-    const referencedExpectation = inputIdsMatch && referencedValues.every((value): value is string => value !== undefined)
-      && (action.expectationId === 'name' ? referencedValues.join(' ') : referencedValues[0]) === action.expected
-    const planMatches = !!expectation && referencePlanMatches(expectation, contract!, step.id, calls)
-    const matchesIndependentExpectation = frozenExpectation
-      ? action.expected === frozenExpectation.value && expectation?.quote.includes(frozenExpectation.quote) === true
-      : false
-    const matchesSourceValue = !frozenExpectation && allReferences.length === 0 && !!expectation
-      && sourceLiteralValue(action.expectationId, expectation.quote) === action.expected
     const valid = exactKeys(action, ['kind', 'locator', 'expectationId', 'expected']) && operation.operation.effect === 'read'
       && step.expectations.some(item => item.id === action.expectationId)
-      && !!expectation && safeName(action.expected)
-      && planMatches
-      && (frozenExpectation ? matchesIndependentExpectation : matchesSourceValue || referencedExpectation)
+      && safeName(action.expected) && !!frozenExpectation && frozenExpectation.value === action.expected
     return valid
   }
   return false

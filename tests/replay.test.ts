@@ -21,8 +21,11 @@ function passingRun(): { result: RunResult } {
     steps: [{ id: 'open', postconditions: ['opened'], expectations: [] }],
   }
   const contract2 = {
-    instructions: [{ kind: 'expectation' as const, span: { start: 0, end: assertion.text.length }, quote: assertion.text, stepIds: ['name'] }],
-    inputs: [], steps: [{ id: 'name', postconditions: [], expectations: ['name'] }],
+    instructions: [{ kind: 'expectation' as const, span: { start: 0, end: assertion.text.length }, quote: assertion.text,
+      stepIds: ['name'], inputRefs: [{callId: 1, inputId: 'name'}] }],
+    inputs: [], expectations: [{id: 'name', value: 'Mira', span: {start: 0, end: assertion.text.length}, quote: assertion.text,
+      inputRefs: [{callId: 1, inputId: 'name'}]}],
+    steps: [{ id: 'name', postconditions: [], expectations: ['name'] }],
   }
   const evidence = (id: string) => [{ runId, id }]
   const result: RunResult = {
@@ -159,6 +162,20 @@ test('cache lookup checks scope and authoritative candidate, then returns the ma
   assert.deepEqual(replayCache.loadReplay(current, {...scope, project: 'firefox'}, version), {kind: 'miss', reason: 'scope-mismatch'})
   assert.deepEqual(replayCache.loadReplay(current, scope, {...version, candidate: {...candidate, code: 'tampered'}}),
     {kind: 'invalid', reason: 'invalid-candidate'})
+  const changedFormatScope = {...scope, formatVersion: 2}
+  assert.deepEqual(replayCache.loadReplay(current, changedFormatScope, {...version, scope: changedFormatScope}),
+    {kind: 'invalid', reason: 'invalid-candidate'})
+  for (const broken of [
+    {...version, candidate: null},
+    {...version, candidate: {}},
+    {...version, sourceResult: undefined},
+    {...version, sourceResult: {}},
+    {...version, sourceResult: {progress: null}},
+    {...version, sourceResult: {progress: {runId: 'run-1', calls: null}}},
+  ]) {
+    assert.doesNotThrow(() => replayCache.loadReplay(current, scope, broken as never))
+    assert.deepEqual(replayCache.loadReplay(current, scope, broken as never), {kind: 'invalid', reason: 'invalid-candidate'})
+  }
 })
 
 test('candidate preserves and validates independent source-cited expected values', () => {
@@ -170,7 +187,7 @@ test('candidate preserves and validates independent source-cited expected values
   Object.assign(call, {contract: {
     instructions: [{kind: 'expectation', span: {start: 0, end: source.text.length}, quote: source.text,
       stepIds: ['city']}],
-    expectations: [{id: 'city', field: 'city', value: 'Newtown', quote: 'Newtown',
+    expectations: [{id: 'city', value: 'Newtown', quote: 'Newtown',
       span: {start: source.text.indexOf('Newtown'), end: source.text.indexOf('Newtown') + 7}}],
     steps: [{id: 'city', postconditions: [], expectations: ['city']}],
   }})
@@ -193,7 +210,7 @@ test('candidate preserves and validates independent source-cited expected values
   Object.assign(wrongSpan.progress.calls[1]!.contract!.expectations![0]!, {span: {start: 0, end: 6}})
   assert.equal(createReplayCandidate(wrongSpan).ok, false)
   const wrongField = structuredClone(changed)
-  Object.assign(wrongField.progress.calls[1]!.contract!.expectations![0]!, {field: 'address' as 'city'})
+  Object.assign(wrongField.progress.calls[1]!.contract!.expectations![0]!, {id: 'address'})
   assert.equal(createReplayCandidate(wrongField).ok, false)
 
   const oldInputFallback = structuredClone(changed)
@@ -211,48 +228,32 @@ test('candidate preserves and validates independent source-cited expected values
   assert.equal(createReplayCandidate(oldInputFallback).ok, false)
 })
 
-test('expect-text rejects cross-field inputs and partial multiword source values', () => {
-  const crossField = structuredClone(passingRun().result)
-  const registration = crossField.progress.calls[0]!
-  const registrationText = 'Open and fill Mira'
-  Object.assign(registration, {contract: {...registration.contract!, inputs: [
-    {id: 'name', value: 'Sampletown', span: {start: 14, end: 18}, quote: 'Mira'},
-  ]}})
-  const assertion = crossField.progress.calls[1]!
-  const assertionText = 'City is Sampletown'
-  Object.assign(assertion.source, {text: assertionText})
-  Object.assign(assertion, {contract: {instructions: [{kind: 'expectation', span: {start: 0, end: assertionText.length},
-    quote: assertionText, stepIds: ['city'], inputRefs: [{callId: 1, inputId: 'name'}]}],
-    steps: [{id: 'city', postconditions: [], expectations: ['city']}]}})
-  Object.assign(assertion.steps[0]!, {id: 'city', expectations: [{id: 'city', evidence: [{runId: 'run-1', id: 'assert'}]}]})
+test('shared replay accepts a target-defined expectation without Petclinic fields or grammar', () => {
+  const result = structuredClone(passingRun().result)
+  const assertion = result.progress.calls[1]!
+  const source = 'Confirm account reference is AB-42'
+  Object.assign(assertion.source, {text: source})
+  Object.assign(assertion, {contract: {
+    instructions: [{kind: 'expectation', span: {start: 0, end: source.length}, quote: source, stepIds: ['account-reference']}],
+    expectations: [{id: 'account-reference', value: 'AB-42', quote: 'AB-42',
+      span: {start: source.indexOf('AB-42'), end: source.length}}],
+    steps: [{id: 'account-reference', postconditions: [], expectations: ['account-reference']}],
+  }})
+  Object.assign(assertion.steps[0]!, {id: 'account-reference', expectations: [{id: 'account-reference', evidence: [{runId: 'run-1', id: 'assert'}]}]})
   Object.assign(assertion.steps[0]!.operations[0]!.operation, {replay: {
-    kind: 'expect-text', locator: {role: 'row', name: 'City'}, expectationId: 'city', expected: 'Sampletown',
+    kind: 'expect-text', locator: {role: 'row', name: 'Reference'}, expectationId: 'account-reference', expected: 'AB-42',
   }})
-  assert.equal(createReplayCandidate(crossField).ok, false, 'a name input cannot authorize the city expectation')
-
-  const partialMultiword = structuredClone(passingRun().result)
-  const multiwordAssertion = partialMultiword.progress.calls[1]!
-  const multiwordText = 'Name is New York'
-  Object.assign(multiwordAssertion.source, {text: multiwordText})
-  Object.assign(multiwordAssertion, {contract: {instructions: [{kind: 'expectation', span: {start: 0, end: multiwordText.length},
-    quote: multiwordText, stepIds: ['name']}], inputs: [], steps: [{id: 'name', postconditions: [], expectations: ['name']}]}})
-  Object.assign(multiwordAssertion.steps[0]!.operations[0]!.operation, {replay: {
-    kind: 'expect-text', locator: {role: 'textbox', name: 'Name'}, expectationId: 'name', expected: 'York',
-  }})
-  assert.equal(createReplayCandidate(partialMultiword).ok, false, 'a trailing token cannot authorize a multiword source value')
-
-  const unrelatedExpectationId = structuredClone(passingRun().result)
-  const unrelatedCall = unrelatedExpectationId.progress.calls[1]!
-  Object.assign(unrelatedCall.contract!.instructions[0]!, {stepIds: ['city']})
-  Object.assign(unrelatedCall.contract!.steps[0]!, {id: 'city', expectations: ['city']})
-  Object.assign(unrelatedCall.steps[0]!, {id: 'city', expectations: [{id: 'city', evidence: [{runId: 'run-1', id: 'assert'}]}]})
-  Object.assign(unrelatedCall.steps[0]!.operations[0]!.operation, {replay: {
-    kind: 'expect-text', locator: {role: 'row', name: 'City'}, expectationId: 'city', expected: 'Mira',
-  }})
-  assert.equal(createReplayCandidate(unrelatedExpectationId).ok, false, 'a Name assertion cannot satisfy a city expectation ID')
+  assert.equal(createReplayCandidate(result).ok, true)
 })
 
-test('expect-text accepts only the exact firstName plus lastName composition for name expectations', () => {
+test('expect-text rejects candidates without a source-backed target expectation', () => {
+  const result = structuredClone(passingRun().result)
+  const assertion = result.progress.calls[1]!
+  Object.assign(assertion.contract!, {expectations: []})
+  assert.equal(createReplayCandidate(result).ok, false)
+})
+
+test('expect-text accepts a target-frozen value backed by ordered input references', () => {
   const {result} = passingRun()
   const registration = result.progress.calls[0]!
   const registrationText = 'Open fill Mina Helmerwick'
@@ -274,6 +275,8 @@ test('expect-text accepts only the exact firstName plus lastName composition for
     span: {start: 0, end: assertionText.length}, quote: assertionText,
     inputRefs: [{callId: 1, inputId: 'firstName'}, {callId: 1, inputId: 'lastName'}],
   })
+  Object.assign(assertion.contract!, {expectations: [{id: 'name', value: 'Mina Helmerwick', span: {start: 0, end: assertionText.length},
+    quote: assertionText, inputRefs: [{callId: 1, inputId: 'firstName'}, {callId: 1, inputId: 'lastName'}]}]})
   Object.assign(assertion.steps[0]!.operations[0]!.operation, {replay: {
     kind: 'expect-text', locator: {role: 'textbox', name: 'Name'}, expectationId: 'name', expected: 'Mina Helmerwick',
   }})
@@ -327,8 +330,13 @@ test('all Petclinic expectation patterns validate their own references, includin
       instructions: [{kind: 'expectation', span: {start: 0, end: assertionText.length}, quote: assertionText,
         stepIds: ['details'], inputRefs: refs}],
       inputs: [],
-      ...(independentCity ? {expectations: [{id: 'city', field: 'city', value: 'Newtown', quote: 'Newtown',
-        span: {start: cityStart, end: cityStart + 7}}]} : {}),
+      expectations: expectationIds.map(id => {
+        const independent = id === 'city' && independentCity
+        return {id, value: independent ? 'Newtown' : expectedValues[id],
+          quote: independent ? 'Newtown' : assertionText,
+          span: independent ? {start: cityStart, end: cityStart + 7} : {start: 0, end: assertionText.length},
+          ...(!independent ? {inputRefs: inputIds[id]!.map(inputId => ({callId: 1, inputId}))} : {})}
+      }),
       steps: [{id: 'details', postconditions: [], expectations: expectationIds}],
     }})
     Object.assign(assertion.steps[0]!, {
@@ -412,6 +420,8 @@ test('disabled cache resolution is inconclusive with zero requests at the change
   Object.assign(cachedAssert.source, {text: oldAssertion})
   Object.assign(cachedAssert, {contract: {instructions: [{kind: 'expectation', span: {start: 0, end: oldAssertion.length},
     quote: oldAssertion, stepIds: ['city'], inputRefs: [{callId: 1, inputId: 'city'}]}],
+    expectations: [{id: 'city', value: 'Sampletown', span: {start: 0, end: oldAssertion.length}, quote: oldAssertion,
+      inputRefs: [{callId: 1, inputId: 'city'}]}],
     steps: [{id: 'city', postconditions: [], expectations: ['city']}]}})
   Object.assign(cachedAssert.steps[0]!, {id: 'city', expectations: [{id: 'city', evidence: [{runId: 'run-1', id: 'assert'}]}]})
   Object.assign(cachedAssert.steps[0]!.operations[0]!, {operation: {id: 'check-op', effect: 'read', replay: {

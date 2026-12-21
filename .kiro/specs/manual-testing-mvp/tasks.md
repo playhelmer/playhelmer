@@ -142,7 +142,7 @@
   - _Requirements: 2.2, 2.3, 3.2, 3.7, 4.3_
 
 - [ ] 3.5 統合として新しい H2 で標準コードによる再演を通す
-  - PR #16 の active revision 欠損修正後のブラウザー統合は未検証。今回の実行環境では Chromium 起動時に `/proc/self/maps` の読み取りが拒否されたため、3.5 完了前に修正後 develop で再実行し、成功するまで品質ゲート未達として扱う。
+  - PR #16 の active revision 欠損修正を含む固定 JDK / Chromium / Petclinic の標準ブラウザー統合は、PR #17 の最新実装で `npm test` 4件 PASS、実モデル試験2件 SKIP として再確認した。これは Encore の実再演を含む 3.5 統合の代替ではない。
   - 現行の再演 descriptor は Petclinic の `single-result` / `verify-search` 判定を表せない。検索結果一件の確認を標準 Playwright 操作へ対応付ける実装と統合検証は3.5で行い、このPRでは実装済みとして扱わない。
   - 読み込んだコード片を現在の証拠と操作境界に結び付け、元の期待を再評価する。
   - キャッシュ利用時と AI 無効時のモデル接続生成・鍵読取・要求数を観測する。
