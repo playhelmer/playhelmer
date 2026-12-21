@@ -157,6 +157,9 @@
   - `npm run check`、`npm run test:unit`（14/14 test files）、`git diff --check`、固定環境の `npm test`（4 PASS / 実モデル専用2 SKIP）、項目間値入替え回帰が成功。operation追加・削除をtargetが使う関数経由で検査し後続callの再利用停止を確認。固定ブラウザーでdetail/count assertion例外と確定不一致を区別した。最初の外部レビューは REQUEST CHANGES。修正後の独立レビューは APPROVE、blocking findingsなし。詳細は [tests/README.md](../../../tests/README.md) の「PR #18 外部レビュー後の修正」。
   - 追加独立レビューで、見出し重複を検索結果件数の不一致とする誤分類と、`replayTestPath` がtitlePath階層の任意位置からspec path文字列を除外するID衝突リスクを確認した。ファイルsuiteの除外位置をPlaywright構造上の位置に限定し、同一文字列のdescribe/test名を識別子に保持する。Reporterとfixtureは引き続き同じhelperを呼ぶ。RED証跡、回帰試験、独立再レビューおよび影響に応じた品質ゲートの結果を [tests/README.md](../../../tests/README.md) に記録する。
   - 固定ブラウザーで見出し複製だけは検索302証拠により `passed`、結果テーブル2行は正確なURL・HTTP 200・table/body件数各1・row件数2の証拠で `failed`、tbody欠落は件数を確定せず `inconclusive` と確認した。REDで旧 titlePath helper の任意位置除外によるID衝突と旧 heading count の誤不一致を再現。更新後の `npm run check`・`npm run test:unit`（14/14）・`git diff --check`・固定 `npm test`（4 PASS / 実モデル2 SKIP）が成功した。新規空キャッシュでの追加実モデル試行は2回とも意味解釈が未対応で `inconclusive`、新規Encoreは未公開。前節の過去実モデル成功証拠とは別の結果として扱う。追加独立レビューは構造検証と証跡の出典を確認し APPROVE、blocking findingsなし。詳細は [tests/README.md](../../../tests/README.md) に記録する。
+  - 承認済みの設計追補に従い、現在の実行で検索操作前に準備する応答捕捉と、取得元操作を明示した後続 assertion の参照を追加する。生成コードで見出し複製、確定した件数不一致、証拠不足を区別し、旧見出し件数 descriptor を拒否する。
+  - 生成済み関数を実行する回帰で RED と修正結果を記録する。制御したモデル相当応答で空キャッシュから生成・公開し、新規 H2 で同じ資産を再演する。実モデル試行の判定と公開結果を別途記録する。
+  - 生成関数の RED・回帰、制御応答による公開と新規 H2 再演、別途実モデルでの公開と再演を実施した。両再演で登録一件、五期待値、モデル呼出ゼロを確認した。型検査、単体試験14ファイル、差分検査、固定ブラウザー4 PASS / 実モデル専用2 SKIP、独立レビューを通過した。出典と実測値は [tests/README.md](../../../tests/README.md) を参照。
   - _Boundary: シナリオ実行・再演資産・Petclinic 導入例の統合_
   - _Depends: 3.1, 3.2, 3.3, 3.4_
   - _Requirements: 1.3, 1.4, 2.1, 2.2, 2.3, 4.1, 4.4_

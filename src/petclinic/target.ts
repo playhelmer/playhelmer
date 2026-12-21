@@ -74,6 +74,7 @@ export async function createPetclinicTarget(page: Page, record: Pick<LogicalRunR
     return false
   })
   const replayCandidate = incompatible ? undefined : replay?.candidate
+  const responseEvidence = new Map<string, unknown>()
   const replayFunctions: readonly ReplayOperationFunction[] = replayCandidate ? await loadReplayFunctions(replayCandidate) : []
   const browser = await PetclinicBrowser.attach(page, origin, record, input, {serviceWorkers: 'block'})
   const modelController = new AbortController()
@@ -239,7 +240,12 @@ export async function createPetclinicTarget(page: Page, record: Pick<LogicalRunR
         const candidate = 'candidateId' in proposal ? observation.candidates.find(item => item.id === proposal.candidateId) : undefined
         const effect = proposal.action === 'click' && candidate?.role === 'button'
           && new URL(observation.url).pathname === '/owners/new' ? 'write' : 'read'
-        if (!action) action = descriptorFor(proposal, candidate, current, step)
+        const descriptor = descriptorFor(proposal, candidate, current, step)
+        if (action && (proposal.action === 'verify-search' || step.id === 'search' && proposal.action === 'click'
+          || action.kind === 'click' && action.capture) && !isDeepStrictEqual(action, descriptor)) {
+          return stop('Cached search descriptor differs from the current target contract')
+        }
+        if (!action) action = descriptor
         if (!action) return stop(`Verified ${proposal.action} operation in step ${step.id} has no source-backed Playwright descriptor`)
         pending.set(observation.id, {proposal, replay: action, ...(replayIndex === undefined ? {} : {replayIndex})})
         return {ok: true, value: {id: observation.id, effect, observation: [observation.evidence], replay: action}}
@@ -252,7 +258,7 @@ export async function createPetclinicTarget(page: Page, record: Pick<LogicalRunR
         return {state: 'stopped', stop: {code: 'invalid-operation', reason: 'Operation proposal or replay descriptor is missing'}}
       }
       const runStandardCode = selected.replayIndex === undefined ? undefined
-        : () => replayFunctions[selected.replayIndex!]!(page, expect, 10000)
+        : () => replayFunctions[selected.replayIndex!]!(page, expect, 10000, responseEvidence)
       const outcome = await browser.execute(selected.proposal, progress(), attempt, runStandardCode)
       if (selected.replayIndex !== undefined) {
         if (outcome.state === 'confirmed') operationsReplayed++
@@ -286,11 +292,23 @@ export async function createPetclinicTarget(page: Page, record: Pick<LogicalRunR
 function descriptorFor(proposal: BrowserProposal, candidate: Awaited<ReturnType<PetclinicBrowser['observe']>>['candidates'][number] | undefined,
   progress: RunProgress, step: StepProgress): ReplayDescriptor | undefined {
   if (proposal.action === 'verify-search') {
-    return {kind: 'expect-count', locator: {role: 'heading', name: 'Owner Information'}, expectationId: 'single-result', expectedCount: 1}
+    const search = progress.calls.find(call => call.steps.some(item => item.id === 'search'))
+    if (!search) return undefined
+    return {kind: 'expect-count', locator: {selector: '#owners'}, expectationId: 'single-result', expectedCount: 1,
+      response: {sourceCallId: search.source.id, sourceStepId: 'search', redirectPathPattern: '^/owners/[0-9]+$',
+        table: '#owners', header: ':scope > thead > tr', body: ':scope > tbody', columns: 5,
+        rowLinkPathPattern: '^/owners/[0-9]+$'}}
   }
   if (!candidate) return undefined
   const locator = {role: candidate.role, name: candidate.name} as const
-  if (proposal.action === 'click') return {kind: 'click', locator}
+  if (proposal.action === 'click') {
+    if (step.id === 'search' && candidate.role === 'button' && candidate.formMethod === 'GET') {
+      const instruction = progress.calls.at(-1)?.contract?.instructions.find(item => item.stepIds.includes(step.id))
+      const inputRef = instruction?.inputRefs?.find(ref => ref.inputId === 'lastName')
+      return inputRef ? {kind: 'click', locator, capture: {path: '/owners', query: 'lastName', inputRef}} : undefined
+    }
+    return {kind: 'click', locator}
+  }
   if (proposal.action === 'fill') {
     const call = progress.calls.at(-1)
     const instruction = call?.contract?.instructions.find(item => item.stepIds.includes(step.id))

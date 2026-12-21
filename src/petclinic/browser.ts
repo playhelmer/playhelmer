@@ -472,6 +472,7 @@ export class PetclinicBrowser {
         if (observedCount !== 1) {
           return {state: 'mismatch', expectationId: 'single-result', reason: 'The surname search did not resolve to exactly one owner', evidence}
         }
+        if (assertionError) return stop('expectation-unverifiable', 'The generated assertion could not confirm the search result')
         expectations = ['single-result']
       } else if (proposal.action === 'click' && located) {
         operationStage = 'standard-click'

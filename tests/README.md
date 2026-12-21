@@ -210,3 +210,24 @@ RED証跡では、旧 `replayTestPath` に対してファイル名と同じ文�
 差分管理のユニット試験には途中変更・追加・削除・並べ替え・末尾削除と先行証拠不足の拒否を含む。UI 復旧、未確定送信からの継続、モデル失敗時の新候補発行はグループ4の範囲であり、ここでは実装していない。
 
 独立レビュー結果: **APPROVE、blocking findings なし**。operation 差分後の後続 call で保存契約だけが再利用される経路を初回レビューが blocking と指摘したため、共有再利用上限を導入し、operation 差分も call 差分と同じく後続 suffix を恒久的に閉じるよう修正。再レビューで target が利用する step-boundary 関数の追加・削除双方と、後続callの reuse window が閉じるテストを確認した。Playwright assertion 例外も、独立した値/件数観測で確定した不一致だけが `failed`、曖昧・検証不能状態は `inconclusive` になることを承認済み仕様と照合した。
+
+### 操作間で検索応答証拠を渡す Encore
+
+旧生成関数を直接実行すると、詳細見出しを二件と返す入力に対して `toHaveCount(1)` が失敗することを RED として再現した。新しい生成関数は見出しを参照せず、検索ボタンをクリックする前に現在のメインフレームの GET 応答を待機する。生成モジュールの直接実行回帰では、302 による一件確認、正しい構造の結果表二件による不一致、表構造の欠落、応答証拠の欠落と遷移による失効を確認した。Playwright API を模したテスト入力を使い、実ブラウザーの結果は下記に記録する。
+
+固定 Petclinic での公開と再演は次の手順で実行する。両コマンドの fixture はそれぞれ独立の Petclinic と新規 H2 を起動する。
+
+```sh
+unset OPENAI_API_KEY
+export PLAYHELMER_TEST_ARTIFACTS="$(mktemp -d)"
+PLAYHELMER_CONTROLLED_ENCORE=publish npx playwright test examples/petclinic/owner-registration.spec.ts -g 'direct navigation'
+PLAYHELMER_CONTROLLED_ENCORE=replay npx playwright test examples/petclinic/owner-registration.spec.ts -g 'direct navigation'
+```
+
+制御応答の初回実行は一件登録と五期待値を確認し、revision `190b9611caf78192be6c289695d9cf73831dbfb70c5e72eeaaa772e8e88e38d0` を公開した。新規 H2 の再演では詳細見出しを複製し、同じ revision で一件登録と五期待値を確認した。モデルを渡さず、制御モデルの提案ゼロ、`encore / verified`、4呼び出し・17操作を確認した。出典 run は `42e3724d-9072-467f-a3c2-53ffd55745c3`、再演 run は `5c2ce599-b430-4968-ac40-14dc23b2a28a`。
+
+初回の公開検証で Reporter の titlePath にルートとプロジェクトが含まれ、fixture の file 起点のパスとずれることを確認した。Reporter で先頭二要素を外し、共通 helper に同じ file 起点の階層を渡すようにした。独立レビューは生成コードの証拠境界と識別子修正の双方を確認し、blocking findings なしと判定した。
+
+実モデルの空キャッシュ試行は `passed`、登録1件・期待値5件で revision `80dd218939a1704d53cabcb21ed43d38dd84e47435a8e17899cdb9b3b432986d` を公開した。モデル接続生成1回、API key読取30回、HTTP要求30回。出典 run は `0e84fb68-a4b2-498a-aa38-1ecc0f0ff9b5`。新規 H2 で同一revisionを AI 利用可の設定で再演し、登録1件、期待値5件、接続生成・キー読取・HTTP要求各0回、`encore / verified`、4呼び出し・31操作を確認した。再演 run は `4682ad6e-a010-4fe6-bcd6-b47596dadb5a`。これは今回の実モデル一試行の結果であり、モデル応答の安定性は未評価。
+
+型検査と単体試験14ファイル、差分検査が成功した。固定環境の標準ブラウザーゲートは4 PASS、実モデル専用2 SKIP。固定ブラウザーの対象側回帰では見出し複製が合格、生成関数の障害注入が判定不能、有効な検索結果二件が不合格、tbody欠落が判定不能となった。

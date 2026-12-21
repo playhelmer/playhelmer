@@ -85,7 +85,7 @@ export default class ReplayReporter implements Reporter {
       const specPath = relative(this.#config.rootDir, test.location.file).replaceAll('\\', '/')
       const scope: ReplayPublicationScope = {
         tenant: this.#options.tenant, project,
-        specPath, testPath: replayTestPath(test.titlePath(), specPath), environmentProfile: this.#options.environmentProfile,
+        specPath, testPath: replayTestPath(test.titlePath().slice(2), specPath), environmentProfile: this.#options.environmentProfile,
         formatVersion: 1, targetVersion: this.#options.targetVersion,
       }
       const candidateResult = createReplayCandidate(saved)

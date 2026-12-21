@@ -273,7 +273,7 @@ test('expect-text rejects candidates without a source-backed target expectation'
   assert.equal(createReplayCandidate(result).ok, false)
 })
 
-test('expect-count is emitted as standard Playwright and is bound to a frozen source expectation', () => {
+test('generated response assertion checks result cardinality, not detail headings', async () => {
   const {result} = passingRun()
   const changed = structuredClone(result)
   const call = changed.progress.calls[1]!
@@ -286,9 +286,67 @@ test('expect-count is emitted as standard Playwright and is bound to a frozen so
     operations: [...step.operations, {operation: {id: 'one-result', effect: 'read', replay: {
     kind: 'expect-count', locator: {role: 'heading', name: 'Owner Information'}, expectationId: 'single-result', expectedCount: 1,
   }}, attemptId: 5, startedAt: 5, state: 'confirmed', evidence: [{runId: result.progress.runId, id: 'count'}]}]})
+  const legacy = createReplayCandidate(changed)
+  assert.ok(legacy.ok)
+  const legacyAssertion = (await loadReplayFunctions(legacy.value)).at(-1)!
+  await assert.rejects(legacyAssertion({getByRole: () => 2}, (count: number) => ({
+    async toHaveCount(expected: number) { assert.equal(count, expected, 'old code rejected duplicate headings') },
+  }), 200), /old code rejected duplicate headings/)
+  const click = changed.progress.calls[0]!.steps[0]!.operations[0]!.operation
+  Object.assign(click, {replay: {...click.replay, capture: {path: '/owners', query: 'lastName', inputRef: {callId: 1, inputId: 'name'}}}})
+  const assertion = step.operations.at(-1)!.operation
+  Object.assign(assertion, {replay: {kind: 'expect-count', locator: {selector: '#owners'}, expectationId: 'single-result', expectedCount: 1,
+    response: {sourceCallId: 1, sourceStepId: 'open', redirectPathPattern: '^/owners/[0-9]+$',
+      table: '#owners', header: ':scope > thead > tr', body: ':scope > tbody', columns: 5, rowLinkPathPattern: '^/owners/[0-9]+$'}}})
   const generated = createReplayCandidate(changed)
-  assert.equal(generated.ok, true, JSON.stringify(generated))
-  if (generated.ok) assert.match(generated.value.code, /\.toHaveCount\(1/)
+  assert.ok(generated.ok, JSON.stringify(generated))
+  assert.doesNotMatch(generated.value.code, /Owner Information/)
+  const functions = await loadReplayFunctions(generated.value)
+  const query = 'http://clinic.test/owners?lastName=Mira'
+  const detail = 'http://clinic.test/owners/11'
+  const scalar = (value: unknown) => ({toBe(expected: unknown) { assert.equal(value, expected, 'result count mismatch') }})
+  async function run(mode: 'redirect' | 'multiple' | 'malformed' | 'stale') {
+    const evidence = new Map()
+    let url = 'http://clinic.test/find'
+    let pending: ((response: unknown) => void) | undefined
+    let navigated: (() => void) | undefined
+    const redirect = mode === 'redirect' || mode === 'stale'
+    const frame = {}
+    const page = {
+      url: () => url,
+      mainFrame: () => frame,
+      once: (_event: string, fn: () => void) => { navigated = fn },
+      off() {},
+      waitForURL: async (expected: string) => assert.equal(url, expected),
+      waitForResponse: (filter: (response: unknown) => boolean) => new Promise(resolve => {
+        pending = response => { assert.ok(filter(response)); resolve(response) }
+      }),
+      getByRole: (role: string) => {
+        assert.equal(role, 'button', 'detail headings must not be queried')
+        return {click: async () => {
+          assert.ok(pending, 'response wait must be armed before click')
+          url = redirect ? detail : query
+          pending({url: () => query, status: () => redirect ? 302 : 200, frame: () => frame,
+            headers: () => redirect ? {location: detail} : {},
+            request: () => ({method: () => 'GET', isNavigationRequest: () => true, redirectedTo: () => ({url: () => detail})})})
+        }}
+      },
+      locator: () => ({count: async () => 1, locator: (selector: string) => selector.endsWith('tbody')
+        ? {count: async () => mode === 'malformed' ? 0 : 1, locator: () => ({all: async () => [11, 12].map(id => ({
+          locator: (inner: string) => inner.endsWith(' a') ? {count: async (): Promise<number> => 1, getAttribute: async () => '/owners/' + id}
+            : {count: async (): Promise<number> => 5},
+        }))})}
+        : {count: async (): Promise<number> => 1, locator: () => ({count: async (): Promise<number> => 5})}}),
+    }
+    await functions[0]!(page, scalar, 200, evidence)
+    if (mode === 'stale') navigated?.()
+    return functions.at(-1)!(page, scalar, 200, evidence)
+  }
+  await run('redirect')
+  await assert.rejects(run('multiple'), /result count mismatch/)
+  await assert.rejects(run('malformed'), /Result structure unavailable/)
+  await assert.rejects(run('stale'), /evidence unavailable/)
+  await assert.rejects(functions.at(-1)!({}, scalar, 200, new Map()), /evidence unavailable/)
 
   const wrong = structuredClone(changed)
   Object.assign(wrong.progress.calls[1]!.steps[0]!.operations.at(-1)!.operation, {replay: {

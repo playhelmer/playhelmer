@@ -35,7 +35,7 @@ export type ReplayCandidate = Readonly<{
   code: string
 }>
 
-export type ReplayOperationFunction = (page: unknown, expect: unknown, operationTimeoutMs: number) => Promise<void>
+export type ReplayOperationFunction = (page: unknown, expect: unknown, operationTimeoutMs: number, evidence?: Map<string, unknown>) => Promise<void>
 
 /** Imports only the exact generated ESM that was structurally verified with its candidate. */
 export async function loadReplayFunctions(candidate: ReplayCandidate): Promise<readonly ReplayOperationFunction[]> {
@@ -151,8 +151,17 @@ function isValidContract(source: CallProgress['source'], contract: RunContract):
 }
 
 function validateAction(action: ReplayAction, operation: OperationProgress, callId: number, calls: readonly CallProgress[], step: StepProgress): boolean {
-  if (!action || typeof action !== 'object' || !validLocator(action.locator)) return false
-  if (action.kind === 'click') return exactKeys(action, ['kind', 'locator'])
+  if (!action || typeof action !== 'object' || !(action.kind === 'expect-count' && action.response
+    && action.locator && 'selector' in action.locator && exactKeys(action.locator, ['selector'])
+    && /^#[A-Za-z][A-Za-z0-9_-]*$/.test(action.locator.selector) || validLocator(action.locator))) return false
+  if (action.kind === 'click') return (action.capture === undefined
+    ? exactKeys(action, ['kind', 'locator'])
+    : exactKeys(action, ['kind', 'locator', 'capture']) && operation.operation.effect === 'read'
+      && exactKeys(action.capture, ['path', 'query', 'inputRef'])
+      && typeof action.capture.path === 'string' && /^\/[a-zA-Z0-9/_-]+$/.test(action.capture.path)
+      && safeId(action.capture.query) && !!action.capture.inputRef
+      && exactKeys(action.capture.inputRef, ['callId', 'inputId'])
+      && action.capture.inputRef.callId <= callId && !!inputFor(calls, action.capture.inputRef))
     && 'role' in action.locator && (operation.operation.effect === 'read' || operation.operation.effect === 'write')
   if (action.kind === 'fill') return exactKeys(action, ['kind', 'locator', 'inputRef'])
     && !!action.inputRef && exactKeys(action.inputRef, ['callId', 'inputId'])
@@ -176,7 +185,16 @@ function validateAction(action: ReplayAction, operation: OperationProgress, call
   }
   if (action.kind === 'expect-count') {
     const frozenExpectation = calls[callId - 1]?.contract?.expectations?.find(item => item.id === action.expectationId)
-    return exactKeys(action, ['kind', 'locator', 'expectationId', 'expectedCount'])
+    const rule = action.response
+    return (rule === undefined ? exactKeys(action, ['kind', 'locator', 'expectationId', 'expectedCount'])
+      : exactKeys(action, ['kind', 'locator', 'expectationId', 'expectedCount', 'response'])
+        && exactKeys(rule, ['sourceCallId', 'sourceStepId', 'redirectPathPattern', 'table', 'header', 'body', 'columns', 'rowLinkPathPattern'])
+        && Number.isSafeInteger(rule.sourceCallId) && rule.sourceCallId > 0 && rule.sourceCallId < callId
+        && safeId(rule.sourceStepId) && [rule.redirectPathPattern, rule.table, rule.header, rule.body, rule.rowLinkPathPattern].every(safeName)
+        && Number.isSafeInteger(rule.columns) && rule.columns > 0
+        && calls[rule.sourceCallId - 1]?.steps.filter(item => item.id === rule.sourceStepId)
+          .flatMap(item => item.operations).filter(item => item.operation.replay?.kind === 'click'
+            && item.operation.replay.capture && item.state === 'confirmed').length === 1)
       && operation.operation.effect === 'read' && step.expectations.some(item => item.id === action.expectationId)
       && Number.isSafeInteger(action.expectedCount) && action.expectedCount >= 0
       && frozenExpectation?.value === String(action.expectedCount)
@@ -192,9 +210,71 @@ function candidateDigest(candidate: Omit<ReplayCandidate, 'candidateId'>): strin
   return createHash('sha256').update(JSON.stringify(candidate)).digest('hex')
 }
 
-function renderAction(action: ReplayAction, calls: readonly CallProgress[]): string {
+function renderAction(operation: ReplayOperationSource, calls: readonly CallProgress[]): string {
+  const {action} = operation
   const locator = 'selector' in action.locator ? `page.locator(${JSON.stringify(action.locator.selector)})`
     : `page.getByRole(${JSON.stringify(action.locator.role)}, { name: ${JSON.stringify(action.locator.name)} })`
+  if (action.kind === 'click' && action.capture) {
+    const key = JSON.stringify(`${operation.callId}:${operation.stepId}`)
+    const path = JSON.stringify(action.capture.path)
+    const query = JSON.stringify(action.capture.query)
+    const value = JSON.stringify(inputFor(calls, action.capture.inputRef)!.value)
+    return `if (!(evidence instanceof Map)) throw new Error("Missing response evidence store");
+  evidence.delete(${key});
+  const url = new URL(${path}, page.url());
+  url.searchParams.set(${query}, ${value});
+  const response = page.waitForResponse(r => r.url() === url.href && r.request().method() === "GET"
+    && r.request().isNavigationRequest() && r.frame() === page.mainFrame(), { timeout: operationTimeoutMs });
+  const [observed] = await Promise.all([response, ${locator}.click({ timeout: operationTimeoutMs })]);
+  const destination = observed.headers().location;
+  if (destination && observed.status() === 302) {
+    const target = new URL(destination, observed.url());
+    if (target.origin !== url.origin) throw new Error("Unexpected response origin");
+    await page.waitForURL(target.href, { timeout: operationTimeoutMs });
+  }
+  const invalidate = () => evidence.delete(${key});
+  page.once("framenavigated", invalidate);
+  evidence.set(${key}, { page, response: observed, invalidate });`
+  }
+  if (action.kind === 'expect-count' && action.response) {
+    const rule = action.response
+    const key = JSON.stringify(`${rule.sourceCallId}:${rule.sourceStepId}`)
+    return `const captured = evidence?.get(${key});
+  evidence?.delete(${key});
+  if (!captured || captured.page !== page) throw new Error("Search result evidence unavailable");
+  page.off("framenavigated", captured.invalidate);
+  const response = captured.response;
+  const request = response.request();
+  const current = new URL(page.url());
+  const location = response.headers().location;
+  let count;
+  if (response.status() === 302 && location) {
+    const redirected = new URL(location, response.url());
+    const navigation = request.redirectedTo();
+    if (redirected.origin !== new URL(response.url()).origin || redirected.href !== current.href
+      || navigation?.url() !== redirected.href
+      || !new RegExp(${JSON.stringify(rule.redirectPathPattern)}).test(redirected.pathname)) {
+      throw new Error("Search result evidence unavailable");
+    }
+    count = 1;
+  } else if (response.status() === 200 && !location && response.url() === current.href) {
+    const table = page.locator(${JSON.stringify(rule.table)});
+    const body = table.locator(${JSON.stringify(rule.body)});
+    const header = table.locator(${JSON.stringify(rule.header)});
+    if (await table.count() !== 1 || await body.count() !== 1 || await header.count() !== 1
+      || await header.locator(":scope > th").count() !== ${rule.columns}) throw new Error("Result structure unavailable");
+    const rows = await body.locator(":scope > tr").all();
+    for (const row of rows) {
+      const link = row.locator(":scope > td:first-child > a");
+      if (await row.locator(":scope > td").count() !== ${rule.columns} || await link.count() !== 1
+        || !new RegExp(${JSON.stringify(rule.rowLinkPathPattern)}).test(await link.getAttribute("href") ?? "")) {
+        throw new Error("Result structure unavailable");
+      }
+    }
+    count = rows.length;
+  } else throw new Error("Search result evidence unavailable");
+  await expect(count).toBe(${action.expectedCount});`
+  }
   if (action.kind === 'click') return `await ${locator}.click({ timeout: operationTimeoutMs });`
   if (action.kind === 'fill') {
     const input = inputFor(calls, action.inputRef)!
@@ -211,10 +291,10 @@ function renderAction(action: ReplayAction, calls: readonly CallProgress[]): str
 function generateCode(calls: readonly CallProgress[], operations: readonly ReplayOperationSource[]): string {
   const lines = ['// Generated from the validated replay operation manifest.']
   for (const [index, operation] of operations.entries()) {
-    lines.push(`export async function operation_${index + 1}(page, expect, operationTimeoutMs) {`)
+    lines.push(`export async function operation_${index + 1}(page, expect, operationTimeoutMs${(operation.action.kind === 'click' && operation.action.capture || operation.action.kind === 'expect-count' && operation.action.response) ? ", evidence" : ""}) {`)
     lines.push('  if (!Number.isFinite(operationTimeoutMs) || operationTimeoutMs <= 0) throw new Error("Invalid operation timeout");')
     lines.push(`  // Call ${operation.callId}: ${calls[operation.callId - 1]?.source.kind ?? 'unknown'}; step ${operation.stepId}`)
-    lines.push(`  ${renderAction(operation.action, calls)}`)
+    lines.push(`  ${renderAction(operation, calls)}`)
     lines.push('}')
   }
   return lines.join('\n') + '\n'

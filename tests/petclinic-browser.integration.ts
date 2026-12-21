@@ -112,12 +112,8 @@ try {
         if (operation.effect === 'write') submission = {attempt, progress}
         const comparison = pending?.action === 'compare' ? pending : undefined
         const standardAssertion = (['assertion-mismatch', 'assertion-ambiguous', 'assertion-throw'].includes(mode) && comparison)
-          || (mode.startsWith('count-assertion-') && pending?.action === 'verify-search') ? async () => {
+          || (mode === 'count-assertion-throw' && pending?.action === 'verify-search') ? async () => {
             if (mode === 'assertion-throw' || mode === 'count-assertion-throw') throw Error('injected assertion infrastructure failure')
-            if (pending?.action === 'verify-search') {
-              await expect(page.getByRole('heading', {name: 'Owner Information', exact: true})).toHaveCount(1, {timeout: 300})
-              return
-            }
             if (!comparison) throw Error('Missing comparison proposal')
             const labels = {name: 'Name', address: 'Address', city: 'City', telephone: 'Telephone'}
             const field = comparison.field
@@ -168,14 +164,14 @@ try {
         duplicate.textContent = heading.textContent
         heading.after(duplicate)
       })
-      if (['assert-click', 'mismatch', 'changed-expectation', 'assertion-mismatch', 'assertion-ambiguous', 'assertion-throw',
+      if (['assert-click', 'mismatch', 'changed-expectation', 'assertion-mismatch', 'assertion-ambiguous', 'assertion-throw', 'count-assertion-throw',
         'search-multiple-results', 'search-malformed-results'].includes(mode)) {
         await assert.rejects(run.assert(assertionText))
       }
       else await run.assert(assertionText)
       assert.deepEqual(requests.slice(before).filter(request => request.method !== 'GET'), [])
       const final = await run.finish()
-      const expectedVerdict = ['assert-click', 'assertion-ambiguous', 'assertion-throw', 'search-malformed-results'].includes(mode) ? 'inconclusive'
+      const expectedVerdict = ['assert-click', 'assertion-ambiguous', 'assertion-throw', 'count-assertion-throw', 'search-malformed-results'].includes(mode) ? 'inconclusive'
         : mode === 'mismatch' || mode === 'changed-expectation' || mode === 'assertion-mismatch' || mode === 'search-multiple-results' ? 'failed' : 'passed'
       assert.equal(final.verdict, expectedVerdict)
       if (mode === 'mismatch' || mode === 'changed-expectation' || mode === 'assertion-mismatch') assert.equal(final.progress.mismatch?.expectationId, 'city')

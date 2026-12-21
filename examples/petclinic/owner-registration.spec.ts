@@ -1,5 +1,5 @@
 import { fixtureTrace, test, expect } from './fixtures.ts'
-import { controlledModel, details, registration, search } from './controlled-model.ts'
+import { controlledModel, details, registration, search, unique } from './controlled-model.ts'
 import { rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
@@ -9,7 +9,7 @@ const failureCase = process.env.PLAYHELMER_FIXTURE_CASE
 for (const alternate of failureCase ? [false] : [false, true]) {
   test.describe(alternate ? 'alternative navigation' : 'direct navigation', () => {
     let proposals = 0
-    test.use({model: controlledModel(alternate, () => { proposals++ })})
+    test.use({model: process.env.PLAYHELMER_CONTROLLED_ENCORE === 'replay' ? undefined : controlledModel(alternate, () => { proposals++ })})
     test('register and verify an owner', async ({page, agent, existingPage, existingMarker}, testInfo) => {
       expect(existingPage).toBe(page)
       expect(existingMarker).toBe('host-fixture')
@@ -53,8 +53,25 @@ for (const alternate of failureCase ? [false] : [false, true]) {
         await addressCell.evaluate((cell, value) => { cell.textContent = value }, city)
         await cityCell.evaluate((cell, value) => { cell.textContent = value }, address)
       }
-      if (failureCase !== 'missing') await agent.assert(details)
       await expect(page.getByRole('heading', {name: 'Owner Information'})).toBeVisible()
+      if (process.env.PLAYHELMER_CONTROLLED_ENCORE === 'replay') {
+        await page.getByRole('heading', {name: 'Owner Information', exact: true}).evaluate(heading => {
+          heading.after(heading.cloneNode(true))
+        })
+      }
+      if (process.env.PLAYHELMER_CONTROLLED_ENCORE) await agent.assert(unique)
+      if (failureCase !== 'missing') await agent.assert(details)
+      if (process.env.PLAYHELMER_CONTROLLED_ENCORE) {
+        const result = await agent.finish()
+        const steps = result.progress.calls.flatMap(call => call.steps)
+        expect(steps.flatMap(step => step.expectations.map(item => item.id))).toEqual(['single-result', 'name', 'address', 'city', 'telephone'])
+        expect(steps.flatMap(step => step.operations).filter(item => item.operation.effect === 'write' && item.state === 'confirmed')).toHaveLength(1)
+        if (process.env.PLAYHELMER_CONTROLLED_ENCORE === 'replay') {
+          expect(proposals).toBe(0)
+          expect(result.replay).toMatchObject({path: 'encore', status: 'verified', callsReplayed: 4})
+        }
+        console.log('controlled Encore', JSON.stringify(result.replay))
+      }
     })
   })
 }

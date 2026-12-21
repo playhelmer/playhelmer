@@ -52,11 +52,21 @@ export type Operation = Readonly<{
 export type ReplayLocator = Readonly<{ role: 'button' | 'link' | 'textbox' | 'row' | 'heading' | 'cell'; name: string }>
   | Readonly<{ selector: string }>
 /** Finite, target-validated data for fixed Playwright templates. Never executable source code. */
+export type ReplayResponseRule = Readonly<{
+  sourceCallId: number
+  sourceStepId: string
+  redirectPathPattern: string
+  table: string
+  header: string
+  body: string
+  columns: number
+  rowLinkPathPattern: string
+}>
 export type ReplayDescriptor = Readonly<
-  | { kind: 'click'; locator: ReplayLocator }
+  | { kind: 'click'; locator: ReplayLocator; capture?: Readonly<{path: string; query: string; inputRef: InputReference}> }
   | { kind: 'fill'; locator: ReplayLocator; inputRef: InputReference }
   | { kind: 'expect-text'; locator: ReplayLocator; expectationId: string; expected: string }
-  | { kind: 'expect-count'; locator: ReplayLocator; expectationId: string; expectedCount: number }
+  | { kind: 'expect-count'; locator: ReplayLocator; expectationId: string; expectedCount: number; response?: ReplayResponseRule }
 >
 
 export type OperationLocation = Readonly<{
