@@ -8,7 +8,7 @@ const modelName = 'gpt-6-luna'
 const deadlineMs = 20_000
 
 export type ModelFailure = 'timeout' | 'aborted' | 'network' | 'http' | 'authentication' | 'configuration' | 'rate-limit' | 'budget' | 'refusal' | 'incomplete' | 'invalid-json' | 'invalid-output'
-export type InvalidOutputDetail = 'intent-root-shape' | 'intent-unsupported-shape' | 'intent-empty' | 'instruction-shape' | 'instruction-quote-not-found' | 'instruction-quote-ambiguous' | 'input-ref-shape' | 'input-shape' | 'input-quote-not-found' | 'input-quote-ambiguous' | 'input-value-quote' | 'duplicate-input-id' | 'proposal-shape' | 'proposal-choice-not-allowed' | 'no-allowed-choice' | 'proposal-observation-mismatch' | 'proposal-candidate-missing' | 'proposal-action-role' | 'proposal-field-mismatch'
+export type InvalidOutputDetail = 'intent-root-shape' | 'intent-unsupported-shape' | 'intent-empty' | 'instruction-shape' | 'instruction-quote-not-found' | 'instruction-quote-ambiguous' | 'input-ref-shape' | 'input-shape' | 'input-quote-not-found' | 'input-quote-ambiguous' | 'input-value-quote' | 'duplicate-input-id' | 'proposal-shape' | 'proposal-choice-not-allowed' | 'no-allowed-choice' | 'proposal-observation-mismatch' | 'proposal-candidate-missing' | 'proposal-action-role' | 'proposal-field-mismatch' | 'expectation-shape'
 export type ModelEvent = Readonly<{
   kind: 'model-request'
   operation: 'interpret' | 'propose'
@@ -64,8 +64,11 @@ const intentFormat = schema('scenario_intent', {
   inputs: {type: 'array', items: {type: 'object', properties: {
     id: {type: 'string'}, value: {type: 'string'}, quote: {type: 'string'},
   }, required: ['id', 'value', 'quote'], additionalProperties: false}},
+  expectedValues: {type: 'array', items: {type: 'object', properties: {
+    id: {type: 'string', enum: ['city']}, field: {type: 'string', enum: ['city']}, value: {type: 'string'}, quote: {type: 'string'},
+  }, required: ['id', 'field', 'value', 'quote'], additionalProperties: false}},
   unsupported: {type: 'array', items: {type: 'string'}},
-}, ['instructions', 'inputs', 'unsupported'])
+}, ['instructions', 'inputs', 'expectedValues', 'unsupported'])
 type JsonSchemaFormat = ReturnType<typeof schema>
 
 type Observation = Parameters<PetclinicModel['propose']>[1]
@@ -99,8 +102,8 @@ function uniqueSpan(source: string, quote: string, notFound: 'instruction-quote-
 }
 function validateIntentOutput(value: unknown, source: CallSource): IntentDraft {
   const root = obj(value)
-  if (!root || !exactKeys(root, ['instructions', 'inputs', 'unsupported'])
-    || !Array.isArray(root.instructions) || !Array.isArray(root.inputs) || !Array.isArray(root.unsupported)) throw new OpenAIModelError('invalid-output', 'intent-root-shape')
+  if (!root || !exactKeys(root, ['instructions', 'inputs', 'expectedValues', 'unsupported'])
+    || !Array.isArray(root.instructions) || !Array.isArray(root.inputs) || !Array.isArray(root.expectedValues) || !Array.isArray(root.unsupported)) throw new OpenAIModelError('invalid-output', 'intent-root-shape')
   if (!root.unsupported.every(string)) throw new OpenAIModelError('invalid-output', 'intent-unsupported-shape')
   if (!root.instructions.length) throw new OpenAIModelError('invalid-output', 'intent-empty')
   const instructions = root.instructions.map(raw => {
@@ -129,7 +132,16 @@ function validateIntentOutput(value: unknown, source: CallSource): IntentDraft {
     const span = uniqueSpan(source.text, item.quote, 'input-quote-not-found', 'input-quote-ambiguous')
     return {id: item.id, value: item.value, quote: item.quote, span}
   })
-  return {instructions, inputs, unsupported: root.unsupported}
+  const expectedValues = root.expectedValues.map(raw => {
+    const item = obj(raw)
+    if (!item || !exactKeys(item, ['id', 'field', 'value', 'quote']) || item.id !== 'city' || item.field !== 'city'
+      || !string(item.value) || !item.value || !string(item.quote) || item.value !== item.quote) {
+      throw new OpenAIModelError('invalid-output', 'expectation-shape')
+    }
+    const span = uniqueSpan(source.text, item.quote, 'instruction-quote-not-found', 'instruction-quote-ambiguous')
+    return {id: 'city' as const, field: 'city' as const, value: item.value, quote: item.quote, span}
+  })
+  return {instructions, inputs, expectedValues, unsupported: root.unsupported}
 }
 function inputsContainDuplicate(items: unknown[], id: string): boolean {
   return items.filter(candidate => obj(candidate)?.id === id).length !== 1
@@ -299,7 +311,7 @@ export function createOpenAIModel(options: OpenAIOptions = {}): PetclinicModel &
     async interpret(source: CallSource, progress: RunProgress, signal: AbortSignal): Promise<IntentDraft> {
       const context = progress.calls.filter(call => call.state === 'completed').map(call => ({id: call.source.id, kind: call.source.kind, text: call.source.text, contract: call.contract}))
       return request('interpret',
-        'Interpret the supplied Japanese test wording without adding, weakening, or omitting any requirement. Use only supported predicates: absence, open-form, register, search, unique, name-address, city-phone, details, detail-name, detail-address, detail-city, detail-phone. If a clause cannot be preserved, include it in unsupported. Do not prescribe or infer a fixed UI operation path. Quote each complete clause as a contiguous exact substring of the current call text, in source order. Return only the quote; do not return offsets. The local validator derives zero-based JavaScript UTF-16 code-unit offsets only when the exact quote occurs once in the current text. Quote the full clause exactly, without paraphrase or normalization. For registration inputs use exactly these IDs: firstName, lastName, address, city, telephone. Each value and quote is the exact literal value from the current registration call; return no span. Do not include input records on calls without a registration instruction. For inputRefs use only those IDs and a callId from this call or priorCompletedCalls. A register instruction references all five IDs at current call id; search references lastName; name-address references firstName, lastName, address; city-phone references city and telephone; details references all five; detail-name references firstName and lastName; detail-address references address; detail-city references city; detail-phone references telephone. Other predicates have no inputRefs. A later reference must use the completed call id whose validated contract introduced those values, never an invented or unfinished call.',
+        'Interpret the supplied Japanese test wording without adding, weakening, or omitting any requirement. Use only supported predicates: absence, open-form, register, search, unique, name-address, city-phone, details, detail-name, detail-address, detail-city, detail-phone. If a clause cannot be preserved, include it in unsupported. Do not prescribe or infer a fixed UI operation path. Quote each complete clause as a contiguous exact substring of the current call text, in source order. Return only the quote; do not return offsets. The local validator derives zero-based JavaScript UTF-16 code-unit offsets only when the exact quote occurs once in the current text. Quote the full clause exactly, without paraphrase or normalization. For changed expected city values, return an expectedValues item with id and field city, and value/quote exactly equal to the explicit city value in the assertion text; omit the city inputRef for that instruction, never copy a screen-observed value or silently substitute the registration input. Use an empty expectedValues array for registration-input equality assertions. Do not support literal expected values for other fields; mark such wording unsupported. For registration inputs use exactly these IDs: firstName, lastName, address, city, telephone. Each value and quote is the exact literal value from the current registration call; return no span. Do not include input records on calls without a registration instruction. For inputRefs use only those IDs and a callId from this call or priorCompletedCalls. A register instruction references all five IDs at current call id; search references lastName; name-address references firstName, lastName, address; city-phone references city and telephone; details references all five; detail-name references firstName and lastName; detail-address references address; detail-city references city; detail-phone references telephone. Other predicates have no inputRefs. A later reference must use the completed call id whose validated contract introduced those values, never an invented or unfinished call.',
         {call: {id: source.id, kind: source.kind, text: source.text}, priorCompletedCalls: context}, intentFormat,
         signal, value => validateIntentOutput(value, source))
     },

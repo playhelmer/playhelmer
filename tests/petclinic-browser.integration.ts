@@ -14,16 +14,23 @@ import type { IntentDraft } from '../src/petclinic/scenario.ts'
 const register = '名 Mina、姓 Helmerwick、住所 42 Test Lane、市 Sampletown、電話番号 2025550142 で登録する'
 const search = '姓を使って登録した人を探す'
 const details = '詳細の氏名、住所、市、電話番号が登録時の入力に一致する'
+const changedDetails = '詳細の氏名、住所、市、電話番号を照合し、市は Newtown と一致することを確認する'
+const mode = process.env.CLINIC_BROWSER_CASE ?? 'normal'
+const assertionText = mode === 'changed-expectation' ? changedDetails : details
 const refs = Object.keys(owner).map(inputId => ({callId: 1, inputId}))
 const inputs = Object.entries(owner).map(([id, value]) => {
   const start = register.indexOf(value)
   return {id, value, quote: value, span: {start, end: start + value.length}}
 })
-function draft(quote: string, predicate: string, inputRefs: IntentDraft['instructions'][number]['inputRefs']): IntentDraft {
-  return {unsupported: [], inputs: predicate === 'register' ? inputs : [],
+function draft(quote: string, predicate: string, inputRefs: IntentDraft['instructions'][number]['inputRefs'], expectedValues: IntentDraft['expectedValues'] = []): IntentDraft {
+  return {unsupported: [], inputs: predicate === 'register' ? inputs : [], expectedValues,
     instructions: [{predicate, quote, span: {start: 0, end: quote.length}, inputRefs}]}
 }
-const drafts = [draft(register, 'register', refs), draft(search, 'search', refs.filter(ref => ref.inputId === 'lastName')), draft(details, 'details', refs)]
+const changedCityStart = changedDetails.indexOf('Newtown')
+const drafts = [draft(register, 'register', refs), draft(search, 'search', refs.filter(ref => ref.inputId === 'lastName')),
+  mode === 'changed-expectation' ? draft(changedDetails, 'details', refs.filter(ref => ref.inputId !== 'city'),
+    [{id: 'city', field: 'city', value: 'Newtown', quote: 'Newtown', span: {start: changedCityStart, end: changedCityStart + 7}}])
+    : draft(details, 'details', refs)]
 type Choice =
   | {role: 'link' | 'button'; name: string}
   | {role: 'textbox'; name: string; field: keyof typeof owner}
@@ -47,7 +54,6 @@ try {
     const root = await mkdtemp(join(artifacts, 'petclinic-23-record-'))
     const record = await RunRecord.create(root, 'integration')
     if (!record.ok) throw Error('record')
-    const mode = process.env.CLINIC_BROWSER_CASE ?? 'normal'
     const failDispatch = mode === 'storage-failure'
     const storage = failDispatch ? {runId: record.value.runId, append: async (event: Parameters<typeof record.value.append>[0]) => {
       const result = await record.value.append(event)
@@ -107,12 +113,12 @@ try {
       if (mode === 'mismatch') await page.getByRole('row', {name: /Sampletown/}).getByRole('cell').evaluate(cell => {
         cell.textContent = 'Mismatch'
       })
-      if (mode === 'assert-click' || mode === 'mismatch') await assert.rejects(run.assert(details))
-      else await run.assert(details)
+      if (mode === 'assert-click' || mode === 'mismatch' || mode === 'changed-expectation') await assert.rejects(run.assert(assertionText))
+      else await run.assert(assertionText)
       assert.deepEqual(requests.slice(before).filter(request => request.method !== 'GET'), [])
       const final = await run.finish()
-      assert.equal(final.verdict, mode === 'assert-click' ? 'inconclusive' : mode === 'mismatch' ? 'failed' : 'passed')
-      if (mode === 'mismatch') assert.equal(final.progress.mismatch?.expectationId, 'city')
+      assert.equal(final.verdict, mode === 'assert-click' ? 'inconclusive' : mode === 'mismatch' || mode === 'changed-expectation' ? 'failed' : 'passed')
+      if (mode === 'mismatch' || mode === 'changed-expectation') assert.equal(final.progress.mismatch?.expectationId, 'city')
       assert.equal(await fetch(detailUrl).then(response => response.text()), assigned)
     }
     const expectRegistered = mode !== 'outside' && mode !== 'extra-page' && !failDispatch

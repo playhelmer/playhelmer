@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import type {
-  CallSource, ContractInput, CoverageGap, CoverageResult, InputReference, Instruction, Result,
+  CallSource, ContractExpectation, ContractInput, CoverageGap, CoverageResult, InputReference, Instruction, Result,
   RunContract, RunProgress, SourceSpan, Step, Stop,
 } from '../domain.ts'
 
@@ -9,6 +9,7 @@ export type Predicate = 'absence' | 'open-form' | 'register' | 'search' | 'uniqu
 export type IntentDraft = Readonly<{
   instructions: readonly Readonly<{ predicate: string; quote: string; span: SourceSpan; inputRefs: readonly InputReference[] }>[]
   inputs: readonly ContractInput[]
+  expectedValues?: readonly ContractExpectation[]
   unsupported: readonly string[]
 }>
 
@@ -22,9 +23,9 @@ const expressions: Record<Predicate, RegExp> = {
   'name-address': /^(?:詳細の氏名と住所が登録時の入力に一致する|詳細画面で氏名と住所が登録した値と一致する)$/u,
   'detail-name': /^詳細の氏名が登録時の入力に一致する$/u,
   'detail-address': /^詳細の住所が登録時の入力に一致する$/u,
-  'detail-city': /^詳細の市が登録時の入力に一致する$/u,
+  'detail-city': /^(?:詳細の市が登録時の入力に一致する|詳細の市が [^\s。、，,.]{1,80} と一致することを確認する)$/u,
   'detail-phone': /^詳細の電話番号が登録時の入力に一致する$/u,
-  details: /^詳細の氏名、住所、市、電話番号が登録時の入力に一致する$/u,
+  details: /^(?:詳細の氏名、住所、市、電話番号が登録時の入力に一致する|詳細の氏名、住所、市、電話番号を照合し、市は [^\s。、，,.]{1,80} と一致することを確認する)$/u,
   'city-phone': /^(?:市と電話番号も登録時の入力に一致する|市と電話番号が登録した値と一致する)$/u,
 }
 const fields = { firstName: 'Mina', lastName: 'Helmerwick', address: '42 Test Lane', city: 'Sampletown', telephone: '2025550142' } as const
@@ -135,20 +136,43 @@ export function validateIntent(source: CallSource, draft: IntentDraft, progress:
       return invalid('Fixed registration inputs are missing')
     }
   }
+  const expectedValues = draft.expectedValues ?? []
+  if (!Array.isArray(expectedValues) || expectedValues.length > 1) return invalid('Expected values are invalid or ambiguous')
+  const literalCityValues = draft.instructions.flatMap(item => {
+    const match = /市(?:が|は) ([^\s。、，,.]{1,80}) と一致することを確認する/u.exec(item.quote)
+    return match ? [{item, value: match[1]!}] : []
+  })
+  if (literalCityValues.length !== expectedValues.length) return invalid('Explicit expected city must be frozen independently of registration input')
+  const expectedIds = new Set<string>()
+  for (const expected of expectedValues) {
+    if (!expected || expected.id !== 'city' || expected.field !== 'city' || expectedIds.has(expected.id)
+      || typeof expected.value !== 'string' || expected.value.length < 1 || expected.value.length > 80
+      || expected.value !== expected.quote || !expected.span || !Number.isInteger(expected.span.start)
+      || !Number.isInteger(expected.span.end) || expected.span.start < 0 || expected.span.end <= expected.span.start
+      || expected.span.end > source.text.length || source.text.slice(expected.span.start, expected.span.end) !== expected.quote
+      || !literalCityValues.some(({item, value}) => value === expected.value && ['detail-city', 'details'].includes(item.predicate)
+        && item.span.start <= expected.span.start && item.span.end >= expected.span.end && item.quote.includes(expected.quote))) {
+      return invalid('Expected value source or field is invalid')
+    }
+    expectedIds.add(expected.id)
+  }
   const instructions: Instruction[] = []
   for (const item of draft.instructions) {
     const predicate = item.predicate as Predicate
-    const inputRefs: InputReference[] = (requiredRefs[predicate] ?? []).map(inputId => ({callId: registration!, inputId}))
+    const inputRefs: InputReference[] = (requiredRefs[predicate] ?? []).filter(inputId => !expectedIds.has(inputId))
+      .map(inputId => ({callId: registration!, inputId}))
     if (!isDeepStrictEqual(item.inputRefs, inputRefs)) return invalid('Model value references do not match source inputs')
     instructions.push({kind: predicate === 'absence' ? 'precondition' : isAct(predicate) ? 'action' : 'expectation',
       span: {...item.span}, quote: item.quote, stepIds: implicitAbsence && predicate === 'register' ? ['absence', 'register'] : [predicate], ...(inputRefs.length ? {inputRefs} : {})})
   }
 
-  return {ok: true, value: freezeContract({instructions, inputs, steps: planned.map(predicate => structuredClone(stepFor[predicate]))})}
+  return {ok: true, value: freezeContract({instructions, inputs, ...(expectedValues.length ? {expectations: expectedValues.map(value => ({...value, span: {...value.span}}))} : {}),
+    steps: planned.map(predicate => structuredClone(stepFor[predicate]))})}
 }
 
 function freezeContract(contract: RunContract): RunContract {
   for (const input of contract.inputs ?? []) { Object.freeze(input.span); Object.freeze(input) }
+  for (const expectation of contract.expectations ?? []) { Object.freeze(expectation.span); Object.freeze(expectation) }
   for (const instruction of contract.instructions) {
     Object.freeze(instruction.span)
     for (const ref of instruction.inputRefs ?? []) Object.freeze(ref)
@@ -158,6 +182,7 @@ function freezeContract(contract: RunContract): RunContract {
   }
   for (const step of contract.steps) { Object.freeze(step.postconditions); Object.freeze(step.expectations); Object.freeze(step) }
   if (contract.inputs) Object.freeze(contract.inputs)
+  if (contract.expectations) Object.freeze(contract.expectations)
   Object.freeze(contract.instructions)
   Object.freeze(contract.steps)
   return Object.freeze(contract)
@@ -176,7 +201,7 @@ export function checkCoverage(progress: RunProgress): CoverageResult {
     if (!isDeepStrictEqual(contract.steps.map(step => step.id), call.steps.map(step => step.id))) {
       gaps.push({requirementId: 'sequence', reason: 'Call progress does not match its contract', callId: call.source.id})
     }
-    const draft: IntentDraft = {unsupported: [], inputs: contract.inputs ?? [], instructions: contract.instructions.map(item => ({
+    const draft: IntentDraft = {unsupported: [], inputs: contract.inputs ?? [], ...(contract.expectations ? {expectedValues: contract.expectations} : {}), instructions: contract.instructions.map(item => ({
       predicate: item.stepIds.length === 2 && item.stepIds[0] === 'absence' && item.stepIds[1] === 'register'
         ? 'register' : item.stepIds.length === 1 ? item.stepIds[0]! : '', quote: item.quote, span: item.span, inputRefs: item.inputRefs ?? [],
     }))}

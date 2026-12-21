@@ -398,3 +398,43 @@ test('individual detail comparisons require the correct frozen input references'
   Object.assign(changed.instructions[0]!, {inputRefs: []})
   assert.equal(validateIntent(source(4, 'assert', text), changed, progress(calls)).ok, false)
 })
+
+test('freezes a source-cited independent city expectation without replacing the registration input', () => {
+  const calls: CallProgress[] = []
+  calls.push(completed(source(1, 'act', reg), draftReg, calls))
+  calls.push(completed(source(2, 'act', search), draftSearch, calls))
+  const text = '詳細の市が Newtown と一致することを確認する'
+  const start = text.indexOf('Newtown')
+  const proposal: IntentDraft = {
+    ...draft(text, [['detail-city', text]]),
+    instructions: [{predicate: 'detail-city', quote: text, span: {start: 0, end: text.length}, inputRefs: []}],
+    expectedValues: [{id: 'city', field: 'city', value: 'Newtown', quote: 'Newtown', span: {start, end: start + 7}}],
+  }
+  const result = validateIntent(source(3, 'assert', text), proposal, progress(calls))
+  assert.equal(result.ok, true, JSON.stringify(result))
+  if (!result.ok) return
+  assert.equal(calls[0]!.contract!.inputs?.find(input => input.id === 'city')?.value, 'Sampletown')
+  assert.deepEqual(result.value.expectations, [{id: 'city', field: 'city', value: 'Newtown', quote: 'Newtown', span: {start, end: start + 7}}])
+  const completedRun = completed(source(3, 'assert', text), proposal, calls)
+  calls.push(completedRun)
+  const otherFields = '詳細の氏名と住所が登録時の入力に一致する'
+  calls.push(completed(source(4, 'assert', otherFields), draft(otherFields, [['name-address', otherFields]]), calls))
+  const phone = '詳細の電話番号が登録時の入力に一致する'
+  calls.push(completed(source(5, 'assert', phone), draft(phone, [['detail-phone', phone]]), calls))
+  assert.deepEqual(checkCoverage(progress(calls)), {status: 'complete'})
+})
+
+test('rejects an expected value with missing, altered, or unrelated source provenance', () => {
+  const calls: CallProgress[] = [completed(source(1, 'act', reg), draftReg, [])]
+  calls.push(completed(source(2, 'act', search), draftSearch, calls))
+  const text = '詳細の市が Newtown と一致することを確認する'
+  const start = text.indexOf('Newtown')
+  const proposal: IntentDraft = {...draft(text, [['detail-city', text]]),
+    instructions: [{predicate: 'detail-city', quote: text, span: {start: 0, end: text.length}, inputRefs: []}],
+    expectedValues: [{id: 'city', field: 'city', value: 'Newtown', quote: 'Newtown', span: {start, end: start + 7}}]}
+  assert.equal(validateIntent(source(3, 'assert', text), {...proposal, expectedValues: []}, progress(calls)).ok, false)
+  const oldInputFallback: IntentDraft = {...proposal, expectedValues: [], instructions: [{...proposal.instructions[0]!, inputRefs: [{callId: 1, inputId: 'city'}]}]}
+  assert.equal(validateIntent(source(3, 'assert', text), oldInputFallback, progress(calls)).ok, false)
+  assert.equal(validateIntent(source(3, 'assert', text), {...proposal, expectedValues: [{...proposal.expectedValues![0]!, quote: 'Sampletown'}]}, progress(calls)).ok, false)
+  assert.equal(validateIntent(source(3, 'assert', text), {...proposal, expectedValues: [{...proposal.expectedValues![0]!, field: 'address'}]}, progress(calls)).ok, false)
+})

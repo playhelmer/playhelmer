@@ -83,7 +83,7 @@ JDK 17.0.21.1+2、固定 Chromium Headless Shell 161.0.8219.4、新規 H2、Cook
 
 `src/replay.ts` は合格・被覆完了の run から、自然言語と凍結契約、操作試行と証拠、対象が検証した有限の replay descriptor を含む非公開候補を生成する。標準コードは固定テンプレートで生成し、読込時は authoritative な元 `RunResult` と候補の呼び出し・契約・descriptor・証拠を照合してから、コードを再生成して一致を確認する。入力参照の先行順、期待の網羅、候補改変、生成コード改変、両 descriptor とコードと digest を一括で変える負例を確認した。
 
-`npm run check` と実装時点の `npm run test:unit` は成功（8ファイル）。`git diff --check` も成功。PR #14 の rebase 後、グループ2.5のテストを含む単体テスト10ファイルが PASS。Petclinic target が descriptor を付与し、実際の画面で Encore を再演する統合は 3.5 で確認する。3.3 の reporter 公開と 3.4 のキャッシュ差分は未実装。
+`npm run check` と実装時点の `npm run test:unit` は成功（8ファイル）。`git diff --check` も成功。PR #14 の rebase 後、グループ2.5のテストを含む単体テスト10ファイルが PASS。PR #16 で3.3のReporter公開は develop にマージ済み。Petclinic target が descriptor を付与し、実際の画面で Encore を再演する統合は 3.5 で確認する。
 
 ## タスク 3.3 の Reporter 公開
 
@@ -96,3 +96,17 @@ JDK 17.0.21.1+2、固定 Chromium Headless Shell 161.0.8219.4、新規 H2、Cook
 `npm run check`、`npm run test:unit`（11ファイル）、`git diff --check` は成功した。モデル adapter の fetch mock で、遅延 API key 読取、strict 構造化要求、モデル・応答 ID と token 利用量の集計、現在の観測と契約に限定した選択肢、登録前の全入力確認、改変出力、拒否、不完全応答、無効 JSON、HTTP 認証・レート制限、要求期限、run 中断、40 要求上限を確認した。引用は一意な完全一致から UTF-16 半開範囲をローカル導出し、空・不存在・重複引用を拒否する。`npx playwright test examples/petclinic/openai-model.spec.ts` は default off のとき 2 件 skip し、API key の読取やモデル要求がない。
 
 実モデル統合試験は固定 JDK 17.0.21.1+2、Chromium Headless Shell 161.0.8219.4、Petclinic commit `3be767b4d6ebde5e331302c546d31a3e6884737c`、新規 H2 を使い、通常 UI と Add Owner リンクを変更した UI の両方で成功した。各ケースは同じ自然言語シナリオ、19 API 要求、被覆 complete、PlayHelmer verdict `passed` だった。通常 UI は input 16,628 / cached input 6,688 / output 1,691 tokens、変更 UI は input 16,616 / cached input 6,688 / output 1,739 tokens。モデル応答本文と API key は保存・出力していない。最終 JSON report と logical run evidence の実測値のみを使い、過去の失敗試行を成功証拠に流用していない。外部 API を使う実行手順と環境制約は [setup.md](../examples/petclinic/setup.md) に記載した。
+
+## タスク 3.4 のキャッシュ差分と期待値
+
+`npm run check`、`npm run test:unit`（12ファイル）、`git diff --check` は成功。試験識別子は導入先・Playwright project・正規化相対 spec path・テスト階層・環境 profile・asset/target version を含む。呼び出し差分は種別・本文・先行契約・入力参照と末尾削除を扱い、保存 candidate は authoritative な元 run と照合する。古い Sampletown candidate と本文で明示した Newtown の市期待を比較し、最初の差分を2番目の呼び出しと特定した。無効時の resolver はその位置で判定不能、`requestsIssued: 0` を返し、有効時は同じ位置を AI 必須として返す。この0は resolver の判断時点の値であり、実行時の model boundary を測った値ではない。
+
+固定 Chromium / Petclinic の `changed-expectation` 統合では、登録時の市は Sampletown のまま、詳細画面に表示された Sampletown が自然言語期待 Newtown と不一致となり、登録 POST 1件、assert 中の非GET追加なしで PlayHelmer は `failed` になった。明示値を欠いて旧登録入力への参照だけを返すモデル出力も拒否する。実行 fixture に cache lookup を接続し、現在 run の証拠・事後条件で各操作を認可すること、AI無効時の接続生成・API key読取・HTTP要求が実測でゼロであることは3.5の統合ゲートとして残る。
+
+独立レビュー後の回帰では、再演 descriptor の期待値が凍結期待 `Newtown` の部分文字列 `town` となる候補、別フィールドの入力参照から市期待値を得る候補、および `New York` から `York` だけを期待する候補を拒否した。
+
+PR #16 マージ後の develop に追従した統合ツリーで `npm run check`、`npm run test:unit`（14ファイル）、`git diff --check` が成功した。氏名期待値は同一呼び出しの `firstName` と `lastName` を順に空白結合した完全値だけを許し、部分名・誤った氏名・別 ID の Name 文を拒否する。
+
+Petclinic の全7種の field-value assertion パターン（`detail-name`、`name-address`、`city-phone`、`details`、`detail-address`、`detail-city`、`detail-phone`）を再演 candidate で検証した。複数期待を含む指示では、指示全体の参照計画が期待 ID 群の許可参照列と一致したうえで、各 descriptor は自分の field に属する参照値だけを判定に使う。値の取り違え、参照の欠落・重複・順序変更・余計な参照・誤った出典を拒否し、独立 city 期待と他項目の登録入力参照を同一指示に混在させたケースは受理する。Petclinic の検索一件判定 `single-result` / `verify-search` を標準 Playwright 再演 descriptor に写す機能は未実装で、3.5の統合対象として残す。
+
+PR #16 の active revision 欠損修正を develop にマージした後のブラウザー統合は未検証。今回の `npm test` 再実行は Chromium が `/proc/self/maps` を読めず起動に失敗し、ブラウザー4件が失敗、実モデル試験2件が skip した。この結果を成功とは扱わず、3.5 の必須再検証として修正後 develop で再実行する。
