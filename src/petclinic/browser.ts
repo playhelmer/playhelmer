@@ -258,7 +258,8 @@ export class PetclinicBrowser {
     return structuredClone(this.#observation)
   }
 
-  async execute(proposal: BrowserProposal, progress: RunProgress, attempt: OperationAttempt): Promise<OperationOutcome> {
+  async execute(proposal: BrowserProposal, progress: RunProgress, attempt: OperationAttempt,
+    runStandardCode?: () => Promise<void>): Promise<OperationOutcome> {
     if (this.#busy || this.#closed) return {state: 'stopped', stop: {code: 'concurrent-operation', reason: 'Operation boundary is closed or busy'}}
     this.#busy = true
     let decision: EvidenceRef | undefined
@@ -266,6 +267,7 @@ export class PetclinicBrowser {
     const stop = (code: string, reason: string): OperationOutcome => ({
       state: this.#state === 'uncertain' ? 'uncertain' : 'stopped', stop: {code, reason}, ...(decision ? {evidence: [decision, ...(this.#blocked?.evidence ? [this.#blocked.evidence] : [])]} : {}),
     })
+    let operationStage = 'preconditions'
     try {
       const observation = this.#observation
       this.#observation = undefined
@@ -306,9 +308,8 @@ export class PetclinicBrowser {
           && plan?.expectations.includes(field) === true && instruction?.quote.includes(independent.quote) === true
       }
       if (allowed && proposal.action === 'verify-search') {
-        allowed = !!plan?.expectations.includes('single-result') && !!this.#registeredUrl
-          && this.#search?.detail === this.#registeredUrl && this.#page.url() === this.#registeredUrl
-          && await this.#page.getByRole('heading', {name: 'Owner Information', exact: true}).count() === 1
+        allowed = !!plan?.expectations.includes('single-result') && !!this.#registeredUrl && !!this.#search
+          && this.#search.url.includes(encodeURIComponent(this.#input.lastName))
         if (!allowed) denialCode = 'search-not-confirmed'
       } else if (allowed) {
         allowed = !!located && await located.locator.isVisible()
@@ -388,20 +389,41 @@ export class PetclinicBrowser {
       let postconditions: string[] = []
       let expectations: string[] = []
       if (proposal.action === 'fill' && located) {
-        await located.locator.fill(this.#input[proposal.field], {timeout: 10000})
+        operationStage = 'standard-fill'
+        if (runStandardCode) await runStandardCode()
+        else await located.locator.fill(this.#input[proposal.field], {timeout: 10000})
       } else if (proposal.action === 'compare' && located) {
+        operationStage = 'standard-expect-text'
+        let nativeAssertionFailed = false
+        if (runStandardCode) {
+          try { await runStandardCode() } catch { nativeAssertionFailed = true }
+        }
         const observed = normal(await located.locator.getByRole('cell').innerText({timeout: 1000}))
         const frozen = progress.calls[attempt.callId - 1]?.contract?.expectations?.find(item => item.id === proposal.field)
         const expected = frozen?.value ?? (proposal.field === 'name' ? `${this.#input.firstName} ${this.#input.lastName}` : this.#input[proposal.field])
         evidence.push(await this.#event('comparison', {...attempt, field: proposal.field, observed, expected}))
-        if (observed !== normal(expected)) return {state: 'mismatch', expectationId: proposal.field, reason: 'The observed value differs from the expected input', evidence}
+        if (nativeAssertionFailed || observed !== normal(expected)) return {state: 'mismatch', expectationId: proposal.field, reason: 'The observed value differs from the source-backed field expectation', evidence}
         expectations = [proposal.field]
       } else if (proposal.action === 'verify-search') {
+        operationStage = 'standard-expect-count'
+        let nativeAssertionFailed = false
+        if (runStandardCode) {
+          try { await runStandardCode() } catch { nativeAssertionFailed = true }
+        }
+        const observedCount = await this.#page.getByRole('heading', {name: 'Owner Information', exact: true}).count()
+        evidence.push(await this.#event('comparison', {...attempt, field: 'single-result', observed: String(observedCount), expected: '1'}))
+        if (nativeAssertionFailed || observedCount !== 1 || this.#search?.detail !== this.#registeredUrl || this.#page.url() !== this.#registeredUrl) {
+          return {state: 'mismatch', expectationId: 'single-result', reason: 'The surname search did not resolve to exactly the registered owner', evidence}
+        }
         expectations = ['single-result']
       } else if (proposal.action === 'click' && located) {
+        operationStage = 'standard-click'
         if (search) this.#search = {attempt, url: this.#origin + '/owners?lastName=' + encodeURIComponent(this.#input.lastName)}
         if (submission) this.#permit = {attempt, consumed: false}
-        try { await located.locator.click({timeout: 10000}) }
+        try {
+          if (runStandardCode) await runStandardCode()
+          else await located.locator.click({timeout: 10000})
+        }
         finally {
           const permit = this.#permit
           this.#permit = undefined
@@ -438,10 +460,12 @@ export class PetclinicBrowser {
       if (this.#unsupported) return stop('unsupported-environment', 'Unsupported browser feature observed: ' + this.#unsupported)
       if (this.blockedRequest) return stop('request-blocked', this.blockedRequest)
       return {state: 'confirmed', evidence, postconditions, expectations}
-    } catch {
+    } catch (error) {
       if (this.#state === 'dispatching') this.#state = 'uncertain'
       if (this.blockedRequest) return stop('request-blocked', this.blockedRequest)
-      return stop('operation-error', 'The operation could not be safely completed')
+      const type = error instanceof Error ? error.name : 'UnknownError'
+      await this.#event('operation-error', {...attempt, errorType: type, errorStage: operationStage}).catch(() => undefined)
+      return stop('operation-error', `The operation could not be safely completed (${type})`)
     } finally { this.#busy = false; this.#activeAttempt = undefined }
   }
 

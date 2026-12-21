@@ -50,6 +50,7 @@ export type Operation = Readonly<{
 }>
 
 export type ReplayLocator = Readonly<{ role: 'button' | 'link' | 'textbox' | 'row' | 'heading' | 'cell'; name: string }>
+  | Readonly<{ selector: string }>
 /** Finite, target-validated data for fixed Playwright templates. Never executable source code. */
 export type ReplayDescriptor = Readonly<
   | { kind: 'click'; locator: ReplayLocator }
@@ -125,6 +126,18 @@ export type RunProgress = Readonly<{
   mismatch?: Mismatch
 }>
 
+export type ReplayRunTrace = Readonly<{
+  revisionId?: string
+  sourceRunId?: string
+  currentRunId: string
+  path: 'ai' | 'encore' | 'mixed'
+  status: 'unverified' | 'verified' | 'stopped' | 'mismatch'
+  callsReplayed: number
+  operationsReplayed: number
+  firstDifferenceCallId?: number
+  differenceReason?: string
+}>
+
 export type CoverageGap = Readonly<{
   requirementId: string
   reason: string
@@ -141,6 +154,7 @@ export type RunResult = Readonly<{
   verdict: 'passed' | 'failed' | 'inconclusive'
   progress: RunProgress
   coverage?: CoverageResult
+  replay?: ReplayRunTrace
 }>
 
 type Awaitable<T> = T | Promise<T>
@@ -151,4 +165,5 @@ export interface ExecutionTarget {
   nextOperation(step: StepProgress, progress: RunProgress): Awaitable<Result<Operation | null, Stop>>
   execute(operation: Operation, attempt: OperationAttempt): Awaitable<OperationOutcome>
   checkCoverage(progress: RunProgress): CoverageResult
+  replayTrace?(progress: RunProgress): ReplayRunTrace | undefined
 }

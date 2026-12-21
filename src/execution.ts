@@ -249,7 +249,9 @@ export class RunExecution {
     } catch {
       this.#recordStop({ code: 'coverage-error', reason: 'The target could not determine coverage' })
     }
-    const result = { progress: this.progress, coverage }
+    let replay: ReturnType<NonNullable<ExecutionTarget['replayTrace']>>
+    try { replay = this.#target.replayTrace?.(this.progress) } catch { replay = undefined }
+    const result = { progress: this.progress, coverage, ...(replay ? {replay} : {}) }
     if (this.#mismatch) return { ...result, verdict: 'failed' }
     const complete = !this.#stop && coverage?.status === 'complete'
       && this.#calls.every(call => call.state === 'completed')

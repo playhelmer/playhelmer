@@ -169,4 +169,30 @@ origin/develop を取得し、`fb623b14516e046d7b8397a3738422017e4ed91d` が現�
 
 公開した同じケースを別の新規 Petclinic プロセス・H2 で再演した。再演は PASS、登録 POST 1件、期待値5件を照合し、モデル接続生成0回・API key 読取0回・モデル HTTP 要求0回だった。自然言語の後続期待値を変更したケースでは、先行する登録と `single-result` だけを再演し、登録1件を確認した後、旧候補の後続を使わず `inconclusive` で停止した。モデル接続生成0回・API key 読取0回・モデル要求0回。期待値を観測値に置き換える処理はない。
 
-タスク変更後の標準 `npm test` は4件 PASS、実モデル専用2件 SKIP。API key を unset して実行したため、この標準ゲートでのモデル要求は0件。別途実施した初回合格・公開・新規H2再演の記録は上記のとおり。最終 `npm run check`、`npm run test:unit`（14/14）、`git diff --check` は成功。独立レビューは blocking findings なしで APPROVE。レビューで見つかった古い未実装記述を本記録と整合させた。
+タスク変更後の標準 `npm test` は4件 PASS、実モデル専用2件 SKIP。API key を unset して実行したため、この標準ゲートでのモデル要求は0件。別途実施した初回合格・公開・新規H2再演の記録は上記のとおり。最終 `npm run check`、`npm run test:unit`（14/14）、`git diff --check` は成功。PR #18 の最初の外部レビューは REQUEST CHANGES。修正後の独立レビューは未完了で、結果を下記に追記する。
+
+## PR #18 外部レビュー後の修正
+
+レビュー対象は PR #18 の `8a98b05a8af3535b914c14c6c2dde79c9df0e0d3`。基準 develop は `fb623b14516e046d7b8397a3738422017e4ed91d`。指摘は妥当で、修正は承認済みの `design.md` と要件4.4に沿って行った。
+
+- 候補の `code` から生成した operation ごとの ESM 関数を検証後に import し、現在の対象側で確認済みの観測、先行証拠、送信許可の内側から同じ関数を実行する。入力欄は対象が確認した input name に対応するセレクター、リンク等は Playwright role locator を使う。AI 有効でも Encore が有効な通常再演では lazy provider を生成せず、API key に触れない。
+- 詳細の標準コードは期待値ではなく row header（Name / Address / City / Telephone）で行を特定し、行全体を header + expected value と照合する。Petclinic の固定環境で住所と市の表示値を入れ替えた失敗注入が `failed` となり、誤合格しないことを確認した。single-result は詳細ページの heading count が正確に1であることを期待値 `1` と比較し、登録 URL と現在の検索証拠も要求する。
+- 3.4 の call / operation prefix 計画を実際の target に接続した。最初の call / operation 差分以降は共有の再利用上限が減るだけで、後続 call の旧契約・操作が再開しない。operation descriptor がない場合も当該 call の残りの旧操作を止める。再演対象の call 3 での operation 差分後に call 4 を再利用できない単体回帰を追加した。current-run の観測、事前条件、期待値根拠は通常の target guard で再確認する。
+- `ReplayRunTrace` に revision ID、source run ID、current run ID、`encore` / `mixed` / `ai` path、実再演状態、call / operation 数、最初の差分と理由を記録する。
+
+最終コードでの再計測（Node.js 24.22.3、Playwright 1.66.1 / Chromium Headless Shell 161.0.8219.4、Temurin JDK 17.0.21.1+2、Petclinic `3be767b4d6ebde5e331302c546d31a3e6884737c`）:
+
+| 実行 | 結果 | 登録 / 期待値 | モデル接続 / key read / request | Encore trace |
+| --- | --- | --- | --- | --- |
+| 空キャッシュ・実モデル初回 | PASS、公開済み | 1 / 5 (`single-result`, `name`, `address`, `city`, `telephone`) | 1 / 16 / 16 | AI, unverified（初回） |
+| 同じ公開 revision を新規 H2 で再演、AI 利用可 | PASS | 1 / 5 | 0 / 0 / 0 | encore, verified; 4 calls / 17 operations |
+| 市の自然言語期待を Newtown に変更、AI 無効 | inconclusive | 1 / `single-result` まで | 0 / 0 / 0 | 旧先行3 calls / 23 operations のみ、差分 call 4で停止 |
+| 同じ変更、AI 有効 | failed（表示は Sampletown） | 1 / `single-result`, `city` | 1 / 1 / 1 | mixed, mismatch; 差分 call 4、旧後続を不使用 |
+
+生成済みコードの operation 関数を直接 import / invocation する単体試験、詳細 header/value の生成試験、locator 値の入替えブラウザー試験を追加した。`sh tests/run-fixture-failures.sh` は mismatch、無効な提案、期限切れ、観測遅延を理由付きで拒否し、各レポート証拠の添付まで完了した。
+
+品質ゲートは `npm run check` 成功、`npm run test:unit` 14/14、`git diff --check` 成功、標準 `npm test` 4 PASS / 実モデル専用2 SKIP。標準ゲートの SKIP は上表の別途実測とは別扱い。Chromium は既存 README の `/proc/self/maps` 再現条件に従い、固定設定と起動引数を変えず権限付き実行コンテキストで起動した。
+
+差分管理のユニット試験には途中変更・追加・削除・並べ替え・末尾削除と先行証拠不足の拒否を含む。UI 復旧、未確定送信からの継続、モデル失敗時の新候補発行はグループ4の範囲であり、ここでは実装していない。
+
+独立レビュー結果: **blocking findings なし**。operation 差分後の後続 call で保存契約だけが再利用される経路を初回レビューが blocking と指摘したため、共有再利用上限を導入し、operation 差分も call 差分と同じく後続 suffix を恒久的に閉じるよう修正。再レビューで修正を確認し、他の production blocker はないと判定した。非ブロッキングの提案は、`ReplayReuseWindow` の単体回帰に加えて `createPetclinicTarget` を call N の operation divergence から call N+1 まで直接駆動する統合回帰の追加。

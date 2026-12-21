@@ -46,6 +46,13 @@ for (const alternate of failureCase ? [false] : [false, true]) {
       if (failureCase === 'mismatch') {
         await page.getByRole('row', {name: /Sampletown/}).getByRole('cell').evaluate(cell => { cell.textContent = 'Mismatch' })
       }
+      if (failureCase === 'swap-detail-values') {
+        const addressCell = page.getByRole('row', {name: /Address/}).getByRole('cell')
+        const cityCell = page.getByRole('row', {name: /City/}).getByRole('cell')
+        const [address, city] = await Promise.all([addressCell.innerText(), cityCell.innerText()])
+        await addressCell.evaluate((cell, value) => { cell.textContent = value }, city)
+        await cityCell.evaluate((cell, value) => { cell.textContent = value }, address)
+      }
       if (failureCase !== 'missing') await agent.assert(details)
       await expect(page.getByRole('heading', {name: 'Owner Information'})).toBeVisible()
     })

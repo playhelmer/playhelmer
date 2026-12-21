@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canReuseOperation, createReplayKey, planReplayCalls, planReplayOperations, replayTestPath, type ReplayCallFingerprint, type ReplayOperationFingerprint, type ReplayScope } from '../src/replay-cache.ts'
+import { canReuseOperation, createReplayKey, planReplayCalls, planReplayOperations, ReplayReuseWindow, replayTestPath, type ReplayCallFingerprint, type ReplayOperationFingerprint, type ReplayScope } from '../src/replay-cache.ts'
 
 const scope: ReplayScope = {
   tenant: 'clinic-demo', project: 'chromium', specPath: 'examples/petclinic/owner.spec.ts',
@@ -67,6 +67,25 @@ test('operation diff finds the first changed operation and tail deletion', () =>
     {kind: 'diverged', reusablePrefix: 1, firstDifference: 1, reason: 'operation-changed'})
   assert.deepEqual(planReplayOperations(operations, operations.slice(0, 1)),
     {kind: 'diverged', reusablePrefix: 1, firstDifference: 1, reason: 'operation-deleted'})
+})
+
+test('operation divergence monotonically invalidates the Encore call suffix', () => {
+  const saved: ReplayOperationFingerprint[] = [
+    {callId: 3, stepId: 'details', operationId: 'city', attemptId: 3, kind: 'expect-text', body: {expected: 'Sampletown'}, contract: {v: 1}, inputRefs: []},
+  ]
+  const changed = [{...saved[0]!, body: {expected: 'Newtown'}}]
+  assert.equal(planReplayOperations(saved, changed).kind, 'diverged')
+  const window = new ReplayReuseWindow(5)
+  assert.equal(window.canReuseCall(5), true)
+  // An operation difference in call 3 must prevent a later unchanged call 4
+  // from reopening its saved contract or operation suffix.
+  window.invalidateFrom(3)
+  assert.equal(window.limit, 2)
+  assert.equal(window.canReuseCall(2), true)
+  assert.equal(window.canReuseCall(3), false)
+  assert.equal(window.canReuseCall(4), false)
+  window.invalidateFrom(5)
+  assert.equal(window.limit, 2, 'later divergences cannot move the cutoff forward')
 })
 
 test('operation reuse requires current-run evidence and verified current preconditions', () => {

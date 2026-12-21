@@ -32,6 +32,7 @@ export function withEnvironmentGuard(target: ExecutionTarget, violation: () => s
       const reason = violation()
       return reason ? {status: 'incomplete', gaps: [{requirementId: 'environment', reason}]} : target.checkCoverage(progress)
     },
+    replayTrace: progress => target.replayTrace?.(progress),
   }
 }
 

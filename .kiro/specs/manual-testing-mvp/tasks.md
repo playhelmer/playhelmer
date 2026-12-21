@@ -149,8 +149,9 @@
   - 読み込んだコード片を現在の証拠と操作境界に結び付け、元の期待を再評価する。
   - キャッシュ利用時と AI 無効時のモデル接続生成・鍵読取・要求数を観測する。
   - 実モデルで初回合格後、Encore を保持して H2 を初期化し、同じ架空オーナーの登録一件と全項目の照合をモデル呼び出しゼロで確認できれば完了。
-  - 固定環境の実測: 初回は登録1件・期待値5件・モデル要求21件で `published`; 新規H2再演は登録1件・期待値5件・モデル接続生成/API key読取/モデル要求が全て0。期待値を変更した試験は再利用可能な先行部分のみ登録1件で実行し、モデル要求0で `inconclusive`。
-  - `npm run check`、`npm run test:unit`、`git diff --check`、固定環境の `npm test`（4 PASS / 実モデル専用2 SKIP）成功。独立レビューは blocking findings なしで APPROVE。詳細は [tests/README.md](../../../tests/README.md) の「タスク 3.5 の Encore 統合」。
+  - PR #18 の外部レビューで、descriptor から対象操作を再構築していた点、項目値を locator に使っていた点、3.4 差分管理が実演経路で再開し得た点が指摘された。修正後は保存された操作別 ESM 関数をそのまま実行し、詳細行は期待値と独立した行見出しで特定し、call または operation の最初の差分から後続callを含む旧候補の再利用上限を単調に縮小する。
+  - 固定環境の最終実測: 実モデル初回は登録1件・5期待値・接続生成1回・API key読取16回・要求16回で `published`; 同一Encoreを新規H2で再演し、登録1件・5期待値・接続生成/API key読取/要求が全て0、4呼び出し・17操作を実コードで実行し `verified`。変更後期待値では AI 無効時に登録1件を確認して `inconclusive`、接続生成/API key読取/要求0。AI 有効時は旧候補の後続を無効化し、要求1回で新しい市の期待値を解釈して実画面との不一致を `failed` と判定した。
+  - `npm run check`、`npm run test:unit`（14/14 test files）、`git diff --check`、固定環境の `npm test`（4 PASS / 実モデル専用2 SKIP）、項目間値入替え回帰が成功。最初の外部レビューは REQUEST CHANGES。修正後の独立レビューは blocking findings なし。非ブロッキング提案として target をまたぐ operation-difference integration test が挙げられた。詳細は [tests/README.md](../../../tests/README.md) の「PR #18 外部レビュー後の修正」。
   - _Boundary: シナリオ実行・再演資産・Petclinic 導入例の統合_
   - _Depends: 3.1, 3.2, 3.3, 3.4_
   - _Requirements: 1.3, 1.4, 2.1, 2.2, 2.3, 4.1, 4.4_

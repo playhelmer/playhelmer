@@ -101,6 +101,17 @@ export type ReplayOperationFingerprint = Readonly<{
   inputRefs: readonly ReplayInputReference[]
 }>
 
+/** Monotonic call suffix cutoff shared by call and operation divergence paths. */
+export class ReplayReuseWindow {
+  #limit: number
+  constructor(initialLimit: number) { this.#limit = initialLimit }
+  canReuseCall(callId: number): boolean { return callId > 0 && callId <= this.#limit }
+  invalidateFrom(callId: number): void {
+    if (Number.isSafeInteger(callId) && callId > 0) this.#limit = Math.min(this.#limit, callId - 1)
+  }
+  get limit(): number { return this.#limit }
+}
+
 /** Operation-level ordered diff; a tail deletion is reported at its first absent index. */
 export function planReplayOperations(saved: readonly ReplayOperationFingerprint[], current: readonly ReplayOperationFingerprint[]): ReplayDiff {
   if (!Array.isArray(saved) || !Array.isArray(current)) throw new TypeError('Invalid replay operation sequence')

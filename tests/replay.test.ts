@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import type { RunResult } from '../src/domain.ts'
-import { createReplayCandidate, StagedReplayStore, validateReplayCandidate } from '../src/replay.ts'
+import { createReplayCandidate, loadReplayFunctions, StagedReplayStore, validateReplayCandidate } from '../src/replay.ts'
 import * as replayCache from '../src/replay-cache.ts'
 
 function passingRun(): { result: RunResult } {
@@ -33,7 +33,7 @@ function passingRun(): { result: RunResult } {
     progress: { runId, calls: [
       { source, state: 'completed', contract, steps: [{ id: 'open', state: 'verified', operations: [
         { operation: { id: 'open-op', effect: 'read', observation: evidence('obs1'), replay: { kind: 'click', locator: { role: 'button', name: 'Open form' } } }, attemptId: 1, startedAt: 1, state: 'confirmed', evidence: evidence('op1') },
-        { operation: { id: 'fill-op', effect: 'read', observation: evidence('obs2'), replay: { kind: 'fill', locator: { role: 'textbox', name: 'Name' }, inputRef: { callId: 1, inputId: 'name' } } }, attemptId: 2, startedAt: 2, state: 'confirmed', evidence: evidence('op2') },
+        { operation: { id: 'fill-op', effect: 'read', observation: evidence('obs2'), replay: { kind: 'fill', locator: { selector: 'input[name="name"]' }, inputRef: { callId: 1, inputId: 'name' } } }, attemptId: 2, startedAt: 2, state: 'confirmed', evidence: evidence('op2') },
       ], postconditions: [{ id: 'opened', evidence: evidence('post') }], expectations: [] }] },
       { source: assertion, state: 'completed', contract: contract2, steps: [{ id: 'name', state: 'verified', operations: [
         { operation: { id: 'check-op', effect: 'read', observation: evidence('obs3'), replay: { kind: 'expect-text', locator: { role: 'textbox', name: 'Name' }, expectationId: 'name', expected: 'Mira' } }, attemptId: 3, startedAt: 3, state: 'confirmed', evidence: evidence('op3') },
@@ -48,11 +48,31 @@ test('candidate requires a complete passing run and emits standard Playwright fr
   const generated = createReplayCandidate(result)
   assert.equal(generated.ok, true, JSON.stringify(generated))
   if (!generated.ok) return
+  assert.match(generated.value.code, /export async function operation_1\(page, expect, operationTimeoutMs\)/)
   assert.match(generated.value.code, /getByRole\("button".*\.click/)
   assert.match(generated.value.code, /\.fill\("Mira"/)
   assert.match(generated.value.code, /\.toHaveText\("Mira"/)
   assert.equal(generated.value.code.includes('import '), false)
   assert.equal(validateReplayCandidate(generated.value, result).ok, true)
+})
+
+test('runtime imports and invokes the exact validated operation-specific ESM functions', async () => {
+  const {result} = passingRun()
+  const candidate = createReplayCandidate(result)
+  assert.equal(candidate.ok, true)
+  if (!candidate.ok) return
+  const calls: string[] = []
+  const locator = (role: string, options: {name: string}) => ({
+    click: async () => { calls.push(`click:${role}:${options.name}`) },
+    fill: async (value: string) => { calls.push(`fill:${role}:${options.name}:${value}`) },
+  })
+  const page = {getByRole: locator, locator: (selector: string) => ({fill: async (value: string) => { calls.push(`fill:selector:${selector}:${value}`) }})}
+  const expect = (value: unknown) => ({toHaveText: async (text: string) => { calls.push(`expect-text:${String(text)}`) },
+    toHaveCount: async (count: number) => { calls.push(`expect-count:${count}`) }})
+  const functions = await loadReplayFunctions(candidate.value)
+  assert.equal(functions.length, candidate.value.operations.length)
+  for (const run of functions) await run(page, expect, 3210)
+  assert.deepEqual(calls, ['click:button:Open form', 'fill:selector:input[name="name"]:Mira', 'expect-text:Mira'])
 })
 
 test('missing operation mapping and unrepresented frozen expectations reject the candidate', () => {
@@ -275,6 +295,24 @@ test('expect-count is emitted as standard Playwright and is bound to a frozen so
     kind: 'expect-count', locator: {role: 'heading', name: 'Owner Information'}, expectationId: 'single-result', expectedCount: 2,
   }})
   assert.equal(createReplayCandidate(wrong).ok, false)
+})
+
+test('field expectation descriptor selects its row by header and emits header plus expected value', () => {
+  const {result} = passingRun()
+  const changed = structuredClone(result)
+  const assertion = changed.progress.calls[1]!
+  Object.assign(assertion.steps[0]!.operations[0]!.operation, {replay: {
+    kind: 'expect-text', locator: {role: 'row', name: 'Name'}, expectationId: 'name', expected: 'Mira',
+  }})
+  const candidate = createReplayCandidate(changed)
+  assert.equal(candidate.ok, true)
+  if (candidate.ok) {
+    assert.match(candidate.value.code, /getByRole\("row"\)\.filter\(\{ has: page\.getByRole\("rowheader", \{ name: "Name"/)
+    assert.match(candidate.value.code, /toHaveText\("Name Mira"/)
+    const operation = candidate.value.operations.find(item => item.action.kind === 'expect-text')
+    assert.ok(operation?.action.kind === 'expect-text')
+    if (operation?.action.kind === 'expect-text') assert.equal(operation.action.expected, 'Mira')
+  }
 })
 
 test('expect-text accepts a target-frozen value backed by ordered input references', () => {

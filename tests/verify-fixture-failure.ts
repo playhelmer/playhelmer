@@ -20,8 +20,9 @@ const attachment = results[0]?.attachments.find(item => item.name === 'playhelme
 assert.ok(attachment?.body)
 const attached = JSON.parse(Buffer.from(attachment.body, 'base64').toString()) as {result: RunResult; evidence?: {runId: string; id: string}}
 const result = attached.result
-assert.equal(result.verdict, mode === 'mismatch' ? 'failed' : 'inconclusive')
+assert.equal(result.verdict, mode === 'mismatch' || mode === 'swap-detail-values' ? 'failed' : 'inconclusive')
 if (mode === 'mismatch') assert.equal(result.progress.mismatch?.expectationId, 'city')
+if (mode === 'swap-detail-values') assert.equal(result.progress.mismatch?.expectationId, 'address')
 if (mode === 'missing') assert.equal(result.coverage?.status, 'incomplete')
 if (mode === 'environment') {
   assert.equal(result.coverage?.status, 'incomplete')

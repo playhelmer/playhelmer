@@ -35,12 +35,31 @@ export type ReplayCandidate = Readonly<{
   code: string
 }>
 
+export type ReplayOperationFunction = (page: unknown, expect: unknown, operationTimeoutMs: number) => Promise<void>
+
+/** Imports only the exact generated ESM that was structurally verified with its candidate. */
+export async function loadReplayFunctions(candidate: ReplayCandidate): Promise<readonly ReplayOperationFunction[]> {
+  const encoded = Buffer.from(candidate.code, 'utf8').toString('base64')
+  const module = await import(`data:text/javascript;base64,${encoded}`) as Record<string, unknown>
+  return candidate.operations.map((_, index) => {
+    const fn = module[`operation_${index + 1}`]
+    if (typeof fn !== 'function') throw Error('Verified replay module is missing an operation function')
+    return fn as ReplayOperationFunction
+  })
+}
+
 export type ReplayError = Readonly<{ code: 'ineligible-run' | 'incomplete-map' | 'invalid-contract' | 'invalid-action' | 'invalid-candidate' | 'storage'; reason: string }>
 export type ReplayResult<T> = { ok: true; value: T } | { ok: false; error: ReplayError }
 
 const failure = (code: ReplayError['code'], reason: string): ReplayResult<never> => ({ ok: false, error: { code, reason } })
 const safeName = (name: unknown): name is string => typeof name === 'string' && name.trim().length > 0 && name.length <= 500
 const safeId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9._:-]{1,200}$/.test(id)
+const validLocator = (value: unknown): value is ReplayLocator => !!value && typeof value === 'object'
+  && ((exactKeys(value, ['role', 'name']) && typeof (value as ReplayLocator & {role?: unknown}).role === 'string'
+    && ['button', 'link', 'textbox', 'row', 'heading', 'cell'].includes((value as {role: string}).role)
+    && safeName((value as {name: unknown}).name))
+    || (exactKeys(value, ['selector']) && typeof (value as {selector?: unknown}).selector === 'string'
+      && /^input\[name="[A-Za-z][A-Za-z0-9_-]{0,127}"\]$/.test((value as {selector: string}).selector)))
 const exactKeys = (value: object, keys: readonly string[]) => {
   const actual = Object.keys(value).sort()
   return actual.length === keys.length && actual.every((key, index) => key === [...keys].sort()[index])
@@ -132,15 +151,14 @@ function isValidContract(source: CallProgress['source'], contract: RunContract):
 }
 
 function validateAction(action: ReplayAction, operation: OperationProgress, callId: number, calls: readonly CallProgress[], step: StepProgress): boolean {
-  if (!action || typeof action !== 'object' || !action.locator || !exactKeys(action.locator, ['role', 'name']) || !safeName(action.locator.name)
-    || !['button', 'link', 'textbox', 'row', 'heading', 'cell'].includes(action.locator.role)) return false
+  if (!action || typeof action !== 'object' || !validLocator(action.locator)) return false
   if (action.kind === 'click') return exactKeys(action, ['kind', 'locator'])
-    && (operation.operation.effect === 'read' || operation.operation.effect === 'write')
+    && 'role' in action.locator && (operation.operation.effect === 'read' || operation.operation.effect === 'write')
   if (action.kind === 'fill') return exactKeys(action, ['kind', 'locator', 'inputRef'])
     && !!action.inputRef && exactKeys(action.inputRef, ['callId', 'inputId'])
     && Number.isInteger(action.inputRef.callId) && action.inputRef.callId > 0 && action.inputRef.callId <= callId
     && safeId(action.inputRef.inputId)
-    && operation.operation.effect === 'read' && action.locator.role === 'textbox'
+    && operation.operation.effect === 'read' && (('role' in action.locator && action.locator.role === 'textbox') || 'selector' in action.locator)
     && (() => {
       const source = calls[action.inputRef.callId - 1]
       const input = inputFor(calls, action.inputRef)
@@ -175,32 +193,30 @@ function candidateDigest(candidate: Omit<ReplayCandidate, 'candidateId'>): strin
 }
 
 function renderAction(action: ReplayAction, calls: readonly CallProgress[]): string {
-  const locator = `page.getByRole(${JSON.stringify(action.locator.role)}, { name: ${JSON.stringify(action.locator.name)}, exact: true })`
+  const locator = 'selector' in action.locator ? `page.locator(${JSON.stringify(action.locator.selector)})`
+    : `page.getByRole(${JSON.stringify(action.locator.role)}, { name: ${JSON.stringify(action.locator.name)} })`
   if (action.kind === 'click') return `await ${locator}.click({ timeout: operationTimeoutMs });`
   if (action.kind === 'fill') {
     const input = inputFor(calls, action.inputRef)!
     return `await ${locator}.fill(${JSON.stringify(String(input.value))}, { timeout: operationTimeoutMs });`
+  }
+  if (action.kind === 'expect-text' && 'role' in action.locator && action.locator.role === 'row') {
+    const row = `page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: ${JSON.stringify(action.locator.name)}, exact: true }) })`
+    return `await expect(${row}).toHaveText(${JSON.stringify(`${action.locator.name} ${action.expected}`)}, { timeout: operationTimeoutMs });`
   }
   if (action.kind === 'expect-text') return `await expect(${locator}).toHaveText(${JSON.stringify(action.expected)}, { timeout: operationTimeoutMs });`
   return `await expect(${locator}).toHaveCount(${action.expectedCount}, { timeout: operationTimeoutMs });`
 }
 
 function generateCode(calls: readonly CallProgress[], operations: readonly ReplayOperationSource[]): string {
-  const byCall = new Map<number, string[]>()
-  for (const op of operations) {
-    const body = byCall.get(op.callId) ?? []
-    body.push(renderAction(op.action, calls))
-    byCall.set(op.callId, body)
+  const lines = ['// Generated from the validated replay operation manifest.']
+  for (const [index, operation] of operations.entries()) {
+    lines.push(`export async function operation_${index + 1}(page, expect, operationTimeoutMs) {`)
+    lines.push('  if (!Number.isFinite(operationTimeoutMs) || operationTimeoutMs <= 0) throw new Error("Invalid operation timeout");')
+    lines.push(`  // Call ${operation.callId}: ${calls[operation.callId - 1]?.source.kind ?? 'unknown'}; step ${operation.stepId}`)
+    lines.push(`  ${renderAction(operation.action, calls)}`)
+    lines.push('}')
   }
-  const lines = [
-    'export async function replay(page, expect, operationTimeoutMs) {',
-    '  if (!Number.isFinite(operationTimeoutMs) || operationTimeoutMs <= 0) throw new Error("Invalid operation timeout");',
-  ]
-  for (const call of calls) {
-    lines.push(`  // Call ${call.source.id}: ${call.source.kind}`)
-    for (const operation of byCall.get(call.source.id) ?? []) lines.push(`  ${operation}`)
-  }
-  lines.push('}')
   return lines.join('\n') + '\n'
 }
 

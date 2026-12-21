@@ -359,3 +359,18 @@ export function createOpenAIModel(options: OpenAIOptions = {}): PetclinicModel &
     statistics: () => ({connectionCreations: 1, apiKeyReads, requests, inputTokens, cachedInputTokens, outputTokens, missingUsage, failures: {...failures}}),
   }
 }
+
+/** Defer even construction of the provider connection until a model method is actually needed. */
+export function createLazyOpenAIModel(options: OpenAIOptions = {}): PetclinicModel & {statistics(): ModelStatistics} {
+  let connection: (PetclinicModel & {statistics(): ModelStatistics}) | undefined
+  const get = () => connection ??= createOpenAIModel(options)
+  const empty: ModelStatistics = {connectionCreations: 0, apiKeyReads: 0, requests: 0, inputTokens: 0,
+    cachedInputTokens: 0, outputTokens: 0, missingUsage: 0,
+    failures: {timeout: 0, aborted: 0, network: 0, http: 0, authentication: 0, configuration: 0, 'rate-limit': 0,
+      budget: 0, refusal: 0, incomplete: 0, 'invalid-json': 0, 'invalid-output': 0}}
+  return {
+    interpret: (...args) => get().interpret(...args),
+    propose: (...args) => get().propose(...args),
+    statistics: () => connection?.statistics() ?? empty,
+  }
+}

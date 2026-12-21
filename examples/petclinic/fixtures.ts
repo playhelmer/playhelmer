@@ -40,17 +40,20 @@ export const test = mergeTests(existingTest, agentTest).extend<Options>({
       specPath: relative(testInfo.config.rootDir, testInfo.file).replaceAll('\\', '/'),
       testPath: replayTestPath(testInfo.titlePath, relative(testInfo.config.rootDir, testInfo.file).replaceAll('\\', '/')),
       environmentProfile: 'petclinic-local-h2-v1', formatVersion: 1, targetVersion: 'petclinic-v1'}
-    let replayCandidate: ReplayCandidate | undefined
+    let replay: Readonly<{candidate: ReplayCandidate; revisionId: string; sourceRunId: string; scope: ReplayScope;
+      sourceResult: import('../../src/domain.ts').RunResult}> | undefined
     const key = replayPublicationKey(scope)
     const active = await new ReplayPublisher(artifactRoot).readActive(key).catch(() => undefined)
     if (active) {
       const lookup = loadReplay([], scope, {scope: active.scope, candidate: active.candidate, sourceResult: active.sourceResult})
-      if (lookup.kind === 'hit') replayCandidate = lookup.candidate
+      if (lookup.kind === 'hit') replay = {candidate: lookup.candidate, revisionId: active.revisionId, sourceRunId: active.sourceRunId,
+        scope: active.scope, sourceResult: active.sourceResult}
     }
     await use({artifactRoot,
       expectedVerdict: process.env.PLAYHELMER_EXPECT_INCONCLUSIVE === '1' ? 'inconclusive' : undefined,
       ...(process.env.PLAYHELMER_FIXTURE_CASE === 'deadline' ? {durationMs: 3000, reportMs: 1000} : {}),
       ...(process.env.PLAYHELMER_FIXTURE_CASE === 'observe-delay' ? {durationMs: 1000, reportMs: 3000} : {}),
+      ...(process.env.PLAYHELMER_EXPECT_FAILED === '1' ? {expectedVerdict: 'failed' as const} : {}),
       createTarget: async (page, record, progress, deadlineReached) => {
         const delayed = process.env.PLAYHELMER_FIXTURE_CASE === 'observe-delay' ? {
           runId: record.runId,
@@ -63,7 +66,7 @@ export const test = mergeTests(existingTest, agentTest).extend<Options>({
             return record.append(event)
           },
         } : record
-        const session = await createPetclinicTarget(page, delayed, progress, petclinic, owner, model, deadlineReached, replayCandidate)
+        const session = await createPetclinicTarget(page, delayed, progress, petclinic, owner, model, deadlineReached, replay)
         return {...session, statistics: () => session.statistics()}
       }})
   },
