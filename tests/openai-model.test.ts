@@ -9,7 +9,7 @@ function response(value: unknown, options: {id?: string; status?: string; usage?
       : [{type: 'output_text', text: JSON.stringify(value)}]}], usage: options.usage}), {status: 200})
 }
 const source = {id: 1, kind: 'act' as const, text: '名 Mina、姓 Helmerwick、住所 42 Test Lane で登録する'}
-const input = (value: string) => ({instructions: [{predicate: 'register', quote: value, inputRefs: []}], inputs: [], unsupported: []})
+const input = (value: string) => ({instructions: [{predicate: 'register', quote: value, inputRefs: []}], inputs: [], expectedValues: [], unsupported: []})
 function progress(): RunProgress {
   return {runId: 'run', calls: [{source, state: 'active', contract: {instructions: [], inputs: [], steps: [{id: 'register', postconditions: [], expectations: []}]},
     steps: [{id: 'register', state: 'active', operations: [], postconditions: [], expectations: []}]}]}
@@ -144,7 +144,7 @@ test('missing API key is a configuration failure without a network request', asy
 test('intent decoder exposes static diagnostic codes without response values', async () => {
   const events: import('../examples/petclinic/openai-model.ts').ModelEvent[] = []
   const model = createOpenAIModel({apiKey: () => 'secret', onEvent: event => events.push(event),
-    fetcher: async () => response({instructions: [], inputs: [], unsupported: []})})
+    fetcher: async () => response({instructions: [], inputs: [], expectedValues: [], unsupported: []})})
   await assert.rejects(model.interpret(source, progress(), new AbortController().signal), (error: unknown) => {
     assert.ok(error instanceof OpenAIModelError)
     assert.equal(error.classification, 'invalid-output')
@@ -160,21 +160,21 @@ test('intent decoder derives UTF-16 spans from one exact quote and rejects missi
   const quotedSource = {id: 3, kind: 'act' as const, text: '😀 Register the owner.'}
   const unique = createOpenAIModel({apiKey: () => 'secret', fetcher: async () => response({instructions: [
     {predicate: 'register', quote: 'Register the owner.', inputRefs: []},
-  ], inputs: [], unsupported: []})})
+  ], inputs: [], expectedValues: [], unsupported: []})})
   const draft = await unique.interpret(quotedSource, progress(), new AbortController().signal)
   assert.deepEqual(draft.instructions[0]?.span, {start: quotedSource.text.indexOf('Register'), end: quotedSource.text.length})
   assert.equal(draft.instructions[0]?.span.start, 3)
 
   const missing = createOpenAIModel({apiKey: () => 'secret', fetcher: async () => response({instructions: [
     {predicate: 'register', quote: 'not in source', inputRefs: []},
-  ], inputs: [], unsupported: []})})
+  ], inputs: [], expectedValues: [], unsupported: []})})
   await assert.rejects(missing.interpret(quotedSource, progress(), new AbortController().signal),
     (error: unknown) => error instanceof OpenAIModelError && error.detail === 'instruction-quote-not-found')
 
   const ambiguousSource = {...quotedSource, text: 'Register. Register.'}
   const ambiguous = createOpenAIModel({apiKey: () => 'secret', fetcher: async () => response({instructions: [
     {predicate: 'register', quote: 'Register.', inputRefs: []},
-  ], inputs: [], unsupported: []})})
+  ], inputs: [], expectedValues: [], unsupported: []})})
   await assert.rejects(ambiguous.interpret(ambiguousSource, progress(), new AbortController().signal),
     (error: unknown) => error instanceof OpenAIModelError && error.detail === 'instruction-quote-ambiguous')
 })
@@ -183,21 +183,21 @@ test('intent decoder derives input spans from exact unique literals and rejects 
   const quotedSource = {id: 4, kind: 'act' as const, text: '😀 Register owner Mina in city Tokyo.'}
   const unique = createOpenAIModel({apiKey: () => 'secret', fetcher: async () => response({instructions: [
     {predicate: 'register', quote: quotedSource.text, inputRefs: []},
-  ], inputs: [{id: 'firstName', value: 'Mina', quote: 'Mina'}], unsupported: []})})
+  ], inputs: [{id: 'firstName', value: 'Mina', quote: 'Mina'}], expectedValues: [], unsupported: []})})
   const draft = await unique.interpret(quotedSource, progress(), new AbortController().signal)
   assert.deepEqual(draft.inputs?.[0]?.span, {start: quotedSource.text.indexOf('Mina'), end: quotedSource.text.indexOf('Mina') + 'Mina'.length})
   assert.equal(draft.inputs?.[0]?.span.start, 18)
 
   const missing = createOpenAIModel({apiKey: () => 'secret', fetcher: async () => response({instructions: [
     {predicate: 'register', quote: quotedSource.text, inputRefs: []},
-  ], inputs: [{id: 'firstName', value: 'Absent', quote: 'Absent'}], unsupported: []})})
+  ], inputs: [{id: 'firstName', value: 'Absent', quote: 'Absent'}], expectedValues: [], unsupported: []})})
   await assert.rejects(missing.interpret(quotedSource, progress(), new AbortController().signal),
     (error: unknown) => error instanceof OpenAIModelError && error.detail === 'input-quote-not-found')
 
   const repeatedSource = {...quotedSource, text: '😀 Mina joined; Mina registered.'}
   const ambiguous = createOpenAIModel({apiKey: () => 'secret', fetcher: async () => response({instructions: [
     {predicate: 'register', quote: repeatedSource.text, inputRefs: []},
-  ], inputs: [{id: 'firstName', value: 'Mina', quote: 'Mina'}], unsupported: []})})
+  ], inputs: [{id: 'firstName', value: 'Mina', quote: 'Mina'}], expectedValues: [], unsupported: []})})
   await assert.rejects(ambiguous.interpret(repeatedSource, progress(), new AbortController().signal),
     (error: unknown) => error instanceof OpenAIModelError && error.detail === 'input-quote-ambiguous')
 })
@@ -252,4 +252,17 @@ test('run cancellation aborts a pending fetch and is classified separately from 
   await assert.rejects(pending, (error: unknown) => error instanceof OpenAIModelError && error.classification === 'aborted')
   assert.equal(model.statistics().failures.aborted, 1)
   assert.equal(model.statistics().failures.timeout, 0)
+})
+
+
+test('decodes independent source-cited expected city values separately from input refs', async () => {
+  const text = '詳細の市が Newtown と一致することを確認する'
+  const expected = {id: 'city', field: 'city', value: 'Newtown', quote: 'Newtown'}
+  const model = createOpenAIModel({apiKey: () => 'secret', fetcher: async () => response({instructions: [
+    {predicate: 'detail-city', quote: text, inputRefs: []},
+  ], inputs: [], expectedValues: [expected], unsupported: []})})
+  const assertion = {...source, id: 3, kind: 'assert' as const, text}
+  const result = await model.interpret(assertion, progress(), new AbortController().signal)
+  assert.deepEqual(result.expectedValues?.map(item => ({id: item.id, field: item.field, value: item.value, quote: item.quote})), [expected])
+  assert.deepEqual(result.expectedValues?.[0]?.span, {start: text.indexOf('Newtown'), end: text.indexOf('Newtown') + 7})
 })

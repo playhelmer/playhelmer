@@ -13,6 +13,14 @@ export type ContractInput = Readonly<{
   quote: string
 }>
 
+export type ContractExpectation = Readonly<{
+  id: string
+  value: string
+  span: SourceSpan
+  quote: string
+  inputRefs?: readonly InputReference[]
+}>
+
 export type Instruction = Readonly<{
   kind: 'precondition' | 'action' | 'expectation'
   span: SourceSpan
@@ -30,6 +38,7 @@ export type Step = Readonly<{
 export type RunContract = Readonly<{
   instructions: readonly Instruction[]
   inputs?: readonly ContractInput[]
+  expectations?: readonly ContractExpectation[]
   steps: readonly Step[]
 }>
 

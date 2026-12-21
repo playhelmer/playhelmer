@@ -13,8 +13,11 @@ export function passingRun(): { result: RunResult } {
     steps: [{ id: 'open', postconditions: ['opened'], expectations: [] }],
   }
   const contract2 = {
-    instructions: [{ kind: 'expectation' as const, span: { start: 0, end: assertion.text.length }, quote: assertion.text, stepIds: ['name'] }],
-    inputs: [], steps: [{ id: 'name', postconditions: [], expectations: ['name'] }],
+    instructions: [{ kind: 'expectation' as const, span: { start: 0, end: assertion.text.length }, quote: assertion.text,
+      stepIds: ['name'], inputRefs: [{callId: 1, inputId: 'name'}] }],
+    inputs: [], expectations: [{id: 'name', value: 'Mira', span: {start: 0, end: assertion.text.length}, quote: assertion.text,
+      inputRefs: [{callId: 1, inputId: 'name'}]}],
+    steps: [{ id: 'name', postconditions: [], expectations: ['name'] }],
   }
   const evidence = (id: string) => [{ runId, id }]
   const result: RunResult = {

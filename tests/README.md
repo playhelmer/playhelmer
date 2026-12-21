@@ -83,7 +83,7 @@ JDK 17.0.21.1+2、固定 Chromium Headless Shell 161.0.8219.4、新規 H2、Cook
 
 `src/replay.ts` は合格・被覆完了の run から、自然言語と凍結契約、操作試行と証拠、対象が検証した有限の replay descriptor を含む非公開候補を生成する。標準コードは固定テンプレートで生成し、読込時は authoritative な元 `RunResult` と候補の呼び出し・契約・descriptor・証拠を照合してから、コードを再生成して一致を確認する。入力参照の先行順、期待の網羅、候補改変、生成コード改変、両 descriptor とコードと digest を一括で変える負例を確認した。
 
-`npm run check` と実装時点の `npm run test:unit` は成功（8ファイル）。`git diff --check` も成功。PR #14 の rebase 後、グループ2.5のテストを含む単体テスト10ファイルが PASS。Petclinic target が descriptor を付与し、実際の画面で Encore を再演する統合は 3.5 で確認する。3.3 の reporter 公開と 3.4 のキャッシュ差分は未実装。
+`npm run check` と実装時点の `npm run test:unit` は成功（8ファイル）。`git diff --check` も成功。PR #14 の rebase 後、グループ2.5のテストを含む単体テスト10ファイルが PASS。PR #16 で3.3のReporter公開は develop にマージ済み。Petclinic target が descriptor を付与し、実際の画面で Encore を再演する統合は 3.5 で確認する。
 
 ## タスク 3.3 の Reporter 公開
 
@@ -96,3 +96,52 @@ JDK 17.0.21.1+2、固定 Chromium Headless Shell 161.0.8219.4、新規 H2、Cook
 `npm run check`、`npm run test:unit`（11ファイル）、`git diff --check` は成功した。モデル adapter の fetch mock で、遅延 API key 読取、strict 構造化要求、モデル・応答 ID と token 利用量の集計、現在の観測と契約に限定した選択肢、登録前の全入力確認、改変出力、拒否、不完全応答、無効 JSON、HTTP 認証・レート制限、要求期限、run 中断、40 要求上限を確認した。引用は一意な完全一致から UTF-16 半開範囲をローカル導出し、空・不存在・重複引用を拒否する。`npx playwright test examples/petclinic/openai-model.spec.ts` は default off のとき 2 件 skip し、API key の読取やモデル要求がない。
 
 実モデル統合試験は固定 JDK 17.0.21.1+2、Chromium Headless Shell 161.0.8219.4、Petclinic commit `3be767b4d6ebde5e331302c546d31a3e6884737c`、新規 H2 を使い、通常 UI と Add Owner リンクを変更した UI の両方で成功した。各ケースは同じ自然言語シナリオ、19 API 要求、被覆 complete、PlayHelmer verdict `passed` だった。通常 UI は input 16,628 / cached input 6,688 / output 1,691 tokens、変更 UI は input 16,616 / cached input 6,688 / output 1,739 tokens。モデル応答本文と API key は保存・出力していない。最終 JSON report と logical run evidence の実測値のみを使い、過去の失敗試行を成功証拠に流用していない。外部 API を使う実行手順と環境制約は [setup.md](../examples/petclinic/setup.md) に記載した。
+
+## タスク 3.4 のキャッシュ差分と期待値
+
+`npm run check`、`npm run test:unit`（12ファイル）、`git diff --check` は成功。試験識別子は導入先・Playwright project・正規化相対 spec path・テスト階層・環境 profile・asset/target version を含む。呼び出し差分は種別・本文・先行契約・入力参照と末尾削除を扱い、保存 candidate は authoritative な元 run と照合する。古い Sampletown candidate と本文で明示した Newtown の市期待を比較し、最初の差分を2番目の呼び出しと特定した。無効時の resolver はその位置で判定不能、`requestsIssued: 0` を返し、有効時は同じ位置を AI 必須として返す。この0は resolver の判断時点の値であり、実行時の model boundary を測った値ではない。
+
+固定 Chromium / Petclinic の `changed-expectation` 統合では、登録時の市は Sampletown のまま、詳細画面に表示された Sampletown が自然言語期待 Newtown と不一致となり、登録 POST 1件、assert 中の非GET追加なしで PlayHelmer は `failed` になった。明示値を欠いて旧登録入力への参照だけを返すモデル出力も拒否する。実行 fixture に cache lookup を接続し、現在 run の証拠・事後条件で各操作を認可すること、AI無効時の接続生成・API key読取・HTTP要求が実測でゼロであることは3.5の統合ゲートとして残る。
+
+独立レビュー後の回帰では、再演 descriptor の期待値が凍結期待 `Newtown` の部分文字列 `town` となる候補、別フィールドの入力参照から市期待値を得る候補、および `New York` から `York` だけを期待する候補を拒否した。
+
+PR #16 マージ後の develop に追従した統合ツリーで `npm run check`、`npm run test:unit`（14ファイル）、`git diff --check` が成功した。氏名期待値は同一呼び出しの `firstName` と `lastName` を順に空白結合した完全値だけを許し、部分名・誤った氏名・別 ID の Name 文を拒否する。
+
+Petclinic の全7種の field-value assertion パターン（`detail-name`、`name-address`、`city-phone`、`details`、`detail-address`、`detail-city`、`detail-phone`）を再演 candidate で検証した。複数期待を含む指示では、指示全体の参照計画が期待 ID 群の許可参照列と一致したうえで、各 descriptor は自分の field に属する参照値だけを判定に使う。値の取り違え、参照の欠落・重複・順序変更・余計な参照・誤った出典を拒否し、独立 city 期待と他項目の登録入力参照を同一指示に混在させたケースは受理する。Petclinic の検索一件判定 `single-result` / `verify-search` を標準 Playwright 再演 descriptor に写す機能は未実装で、3.5の統合対象として残す。
+
+PR #16 の active revision 欠損修正を develop にマージした後の初回・制限付きコマンド実行では Chromium が `/proc/self/maps` を読めず起動に失敗し、ブラウザー4件が失敗、実モデル試験2件が skip した。この初回結果は成功とは扱わず、権限付き再実行の結果と区別して以下に記録する。
+
+## Chromium 起動権限の切り分けと再実行
+
+今回の Cloud 環境では Node.js 24.22.3、Playwright 1.66.1、Chromium Headless Shell 161.0.8219.4（rev 1260）が過去の成功記録と一致し、Chromium 実行ファイルもユーザー所有で実行可能（`0755`）だった。一方、最初の実行コンテキストは UID 1000、`NoNewPrivs=1`、seccomp 有効、capability なしで、`unshare --user --map-root-user --net` も `/proc/self/uid_map` の読み取り専用エラーで開始できなかった。JDK 17 と Petclinic JAR は初期状態で未設定・未配置だった。
+
+固定 Temurin JDK 17.0.21.1+2 と Petclinic commit `3be767b4d6ebde5e331302c546d31a3e6884737c` の JAR を用意し、Playwright の起動引数を変更せず同じテストを再実行した。通常の制限付きコマンド実行では Chromium が `/proc/self/maps` を読めず `sandbox_host_linux.cc` で `Operation not permitted` となった。承認済みの権限付きコマンド実行では同じ固定 Chromium と同じ引数で起動・終了し、標準 `npm test` は4件 PASS、実モデル試験2件 SKIP になった。成功ログにも maps の診断警告は出たが、致命終了は発生しなかった。この差から、今回の失敗原因はブラウザー版や実行ファイルのモードではなく、コマンド実行コンテキストが Chromium の起動時に必要とする `/proc` / sandbox-host 処理を許さないことと判断した。Playwright の品質ゲート、Chromium 引数、seccomp、名前空間設定は変更していない。
+
+新しい作業環境では次の手順でアプリ側の固定条件を準備する。`JAVA_HOME` は Temurin 17.0.21.1+2、ブラウザーは lockfile に固定された Playwright 1.66.1 の headless shell を使う。
+
+```sh
+unset OPENAI_API_KEY DIAGNOSTIC_CHROMIUM
+npm ci
+npx playwright install --only-shell chromium
+
+export JAVA_HOME=/path/to/temurin-17.0.21.1+2
+export PATH="$JAVA_HOME/bin:$PATH"
+clinic_dir=$(mktemp -d)
+git clone --no-checkout https://github.com/spring-projects/spring-petclinic.git "$clinic_dir"
+git -C "$clinic_dir" checkout --detach 3be767b4d6ebde5e331302c546d31a3e6884737c
+(cd "$clinic_dir" && ./mvnw -DskipTests package)
+export PETCLINIC_JAR="$clinic_dir/target/spring-petclinic-4.0.0-SNAPSHOT.jar"
+npm test
+```
+
+Chromium の smoke が通常のコマンド実行コンテキストで上記 `/proc/self/maps` エラーにより起動できない場合、起動オプションや品質ゲートを変えず、実行環境が許可する権限付きテスト実行コンテキストで同じ `npm test` を再実行する。権限付き実行も利用できない環境ではブラウザー統合は未検証として扱い、環境管理者に Chromium の `/proc/self/maps` 読み取りと sandbox-host 起動を許すテスト実行コンテキストを依頼する。名前空間作成の失敗を無視して `spikes/isolated.sh` を直接実行してはならない。
+
+## PR #17 追加独立レビュー指摘の修正
+
+追加レビューの4指摘はすべて妥当だった。承認済み設計どおり、`ContractExpectation` は対象非依存の ID・値・本文出典・入力参照にし、Petclinic の解釈、氏名の合成、field と値の対応は `src/petclinic/scenario.ts` と対象ブラウザー側で確定する。共通 `src/replay.ts` は凍結期待値との完全一致、出典範囲、参照の構造と対応列だけを検証し、日本語文法やPetclinic field 名を持たない。期待値ごとの入力参照を凍結しているため、同じ指示にある別期待値の有効な参照がその照合を妨げず、別値や出典変更も通さない。
+
+RED 証跡では、新しい境界テストが `src/domain.ts` の Petclinic field union と `src/replay.ts` の Petclinic 固有参照・構文を検出した。Unicode回帰はNFC/NFDの異なる試験名が同じキーになって失敗し、候補版テストは `scope.formatVersion: 2` に対して candidate v1 を `hit` と誤認するのを検出した。PR head時点の `loadReplay` を一時モジュールとして実行した負例では、candidate 欠落と sourceResult 欠落の両方が `TypeError` を投げた。修正後は本文のCRLF/LFのみ等価、Unicode合成形の異なる本文・試験名・相対パスは別として扱う。欠落・破損したcandidate/sourceResultは例外ではなく `invalid-candidate` を返す。
+
+修正後の `npm run check`、`npm run test:unit`（14/14）、`git diff --check` は成功。既存の7つのPetclinic期待値パターン、誤値・部分値・誤出典・並べ替え・重複・余計な参照・他項目値の拒否、および独立期待値と他項目参照の混在を維持した。固定 Temurin JDK 17.0.21.1+2、Chromium Headless Shell 161.0.8219.4、Petclinic commit `3be767b4d6ebde5e331302c546d31a3e6884737c` で権限付きテスト実行コンテキストから `npm test` を実行し、4件 PASS、実モデル2件 SKIP。API key を unset しており実モデル要求数は0。これは標準ブラウザー統合の結果であり、3.5のEncore実再演は未実装・未検証。
+
+独立レビューは4指摘の修正に重大な残りなしと判定した。共通コアが入力参照から期待値の意味を再計算しない点は設計上の責務境界であり、Petclinic target の契約検証と保存済み authoritative run に依存する。GitHub Actions とcombined statusは未設定のため、CI成功とは記録しない。

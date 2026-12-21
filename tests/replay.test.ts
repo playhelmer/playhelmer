@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import type { RunResult } from '../src/domain.ts'
 import { createReplayCandidate, StagedReplayStore, validateReplayCandidate } from '../src/replay.ts'
+import * as replayCache from '../src/replay-cache.ts'
 
 function passingRun(): { result: RunResult } {
   const runId = 'run-1'
@@ -20,8 +21,11 @@ function passingRun(): { result: RunResult } {
     steps: [{ id: 'open', postconditions: ['opened'], expectations: [] }],
   }
   const contract2 = {
-    instructions: [{ kind: 'expectation' as const, span: { start: 0, end: assertion.text.length }, quote: assertion.text, stepIds: ['name'] }],
-    inputs: [], steps: [{ id: 'name', postconditions: [], expectations: ['name'] }],
+    instructions: [{ kind: 'expectation' as const, span: { start: 0, end: assertion.text.length }, quote: assertion.text,
+      stepIds: ['name'], inputRefs: [{callId: 1, inputId: 'name'}] }],
+    inputs: [], expectations: [{id: 'name', value: 'Mira', span: {start: 0, end: assertion.text.length}, quote: assertion.text,
+      inputRefs: [{callId: 1, inputId: 'name'}]}],
+    steps: [{ id: 'name', postconditions: [], expectations: ['name'] }],
   }
   const evidence = (id: string) => [{ runId, id }]
   const result: RunResult = {
@@ -136,4 +140,311 @@ test('staged candidate is readable only after validation and is never published'
       assert.equal((await store.read(candidate.value.candidateId, result)).ok, false)
     }
   } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('cache lookup checks scope and authoritative candidate, then returns the matching call prefix', () => {
+  const {result} = passingRun()
+  const created = createReplayCandidate(result)
+  assert.equal(created.ok, true, JSON.stringify(created))
+  if (!created.ok) return
+  const candidate = created.value
+  const scope = {tenant: 'demo', project: 'chromium', specPath: 'owner.spec.ts', testPath: ['register'],
+    environmentProfile: 'h2-v1', formatVersion: 1, targetVersion: 'petclinic-v1'}
+  const current = candidate.calls.map(({source, contract}, index) => ({id: source.id, kind: source.kind, text: source.text,
+    contractVersion: scope.targetVersion,
+    priorContracts: candidate.calls.slice(0, index).map(item => createHash('sha256').update(JSON.stringify(item.contract)).digest('hex')),
+    inputRefs: contract.instructions.flatMap(instruction => instruction.inputRefs ?? []),
+  }))
+  const version = {scope, candidate, sourceResult: result}
+  assert.deepEqual(replayCache.loadReplay(current, scope, version), {kind: 'hit', candidate, reusablePrefix: 2})
+  assert.deepEqual(replayCache.loadReplay([{...current[0]!, text: 'Changed intent'}, current[1]!], scope, version),
+    {kind: 'hit', candidate, reusablePrefix: 0, firstDifference: 0})
+  assert.deepEqual(replayCache.loadReplay(current, {...scope, project: 'firefox'}, version), {kind: 'miss', reason: 'scope-mismatch'})
+  assert.deepEqual(replayCache.loadReplay(current, scope, {...version, candidate: {...candidate, code: 'tampered'}}),
+    {kind: 'invalid', reason: 'invalid-candidate'})
+  const changedFormatScope = {...scope, formatVersion: 2}
+  assert.deepEqual(replayCache.loadReplay(current, changedFormatScope, {...version, scope: changedFormatScope}),
+    {kind: 'invalid', reason: 'invalid-candidate'})
+  for (const broken of [
+    {...version, candidate: null},
+    {...version, candidate: {}},
+    {...version, sourceResult: undefined},
+    {...version, sourceResult: {}},
+    {...version, sourceResult: {progress: null}},
+    {...version, sourceResult: {progress: {runId: 'run-1', calls: null}}},
+  ]) {
+    assert.doesNotThrow(() => replayCache.loadReplay(current, scope, broken as never))
+    assert.deepEqual(replayCache.loadReplay(current, scope, broken as never), {kind: 'invalid', reason: 'invalid-candidate'})
+  }
+})
+
+test('candidate preserves and validates independent source-cited expected values', () => {
+  const {result} = passingRun()
+  const changed = structuredClone(result)
+  const source = changed.progress.calls[1]!.source
+  Object.assign(source, {text: '詳細の市が Newtown と一致することを確認する'})
+  const call = changed.progress.calls[1]!
+  Object.assign(call, {contract: {
+    instructions: [{kind: 'expectation', span: {start: 0, end: source.text.length}, quote: source.text,
+      stepIds: ['city']}],
+    expectations: [{id: 'city', value: 'Newtown', quote: 'Newtown',
+      span: {start: source.text.indexOf('Newtown'), end: source.text.indexOf('Newtown') + 7}}],
+    steps: [{id: 'city', postconditions: [], expectations: ['city']}],
+  }})
+  Object.assign(call.steps[0]!, {id: 'city', expectations: [{id: 'city', evidence: [{runId: 'run-1', id: 'assert'}]}]})
+  Object.assign(call.steps[0]!.operations[0]!, {operation: {id: 'check-op', effect: 'read', replay: {
+    kind: 'expect-text', locator: {role: 'textbox', name: 'City'}, expectationId: 'city', expected: 'Newtown',
+  }}})
+  const candidate = createReplayCandidate(changed)
+  assert.equal(candidate.ok, true)
+  if (!candidate.ok) return
+  assert.equal(validateReplayCandidate(candidate.value, changed).ok, true)
+
+  const partialExpectation = structuredClone(changed)
+  Object.assign(partialExpectation.progress.calls[1]!.steps[0]!.operations[0]!.operation, {
+    replay: { kind: 'expect-text', locator: {role: 'textbox', name: 'City'}, expectationId: 'city', expected: 'town' },
+  })
+  assert.equal(createReplayCandidate(partialExpectation).ok, false, 'a partial value must not satisfy the frozen Newtown expectation')
+
+  const wrongSpan = structuredClone(changed)
+  Object.assign(wrongSpan.progress.calls[1]!.contract!.expectations![0]!, {span: {start: 0, end: 6}})
+  assert.equal(createReplayCandidate(wrongSpan).ok, false)
+  const wrongField = structuredClone(changed)
+  Object.assign(wrongField.progress.calls[1]!.contract!.expectations![0]!, {id: 'address'})
+  assert.equal(createReplayCandidate(wrongField).ok, false)
+
+  const oldInputFallback = structuredClone(changed)
+  const registrationCall = oldInputFallback.progress.calls[0]!
+  const registrationText = 'Open and fill Mira city Sampletown'
+  Object.assign(registrationCall.source, {text: registrationText})
+  Object.assign(registrationCall, {contract: {...registrationCall.contract!, inputs: [
+    {id: 'name', value: 'Mira', span: {start: registrationText.indexOf('Mira'), end: registrationText.indexOf('Mira') + 4}, quote: 'Mira'},
+    {id: 'city', value: 'Sampletown', span: {start: registrationText.indexOf('Sampletown'), end: registrationText.length}, quote: 'Sampletown'},
+  ]}})
+  const oldExpectedCall = oldInputFallback.progress.calls[1]!
+  Object.assign(oldExpectedCall, {contract: {instructions: [{kind: 'expectation', span: {start: 0, end: oldExpectedCall.source.text.length},
+    quote: oldExpectedCall.source.text, stepIds: ['city'], inputRefs: [{callId: 1, inputId: 'city'}]}],
+    steps: [{id: 'city', postconditions: [], expectations: ['city']}]}})
+  assert.equal(createReplayCandidate(oldInputFallback).ok, false)
+})
+
+test('shared replay accepts a target-defined expectation without Petclinic fields or grammar', () => {
+  const result = structuredClone(passingRun().result)
+  const assertion = result.progress.calls[1]!
+  const source = 'Confirm account reference is AB-42'
+  Object.assign(assertion.source, {text: source})
+  Object.assign(assertion, {contract: {
+    instructions: [{kind: 'expectation', span: {start: 0, end: source.length}, quote: source, stepIds: ['account-reference']}],
+    expectations: [{id: 'account-reference', value: 'AB-42', quote: 'AB-42',
+      span: {start: source.indexOf('AB-42'), end: source.length}}],
+    steps: [{id: 'account-reference', postconditions: [], expectations: ['account-reference']}],
+  }})
+  Object.assign(assertion.steps[0]!, {id: 'account-reference', expectations: [{id: 'account-reference', evidence: [{runId: 'run-1', id: 'assert'}]}]})
+  Object.assign(assertion.steps[0]!.operations[0]!.operation, {replay: {
+    kind: 'expect-text', locator: {role: 'row', name: 'Reference'}, expectationId: 'account-reference', expected: 'AB-42',
+  }})
+  assert.equal(createReplayCandidate(result).ok, true)
+})
+
+test('expect-text rejects candidates without a source-backed target expectation', () => {
+  const result = structuredClone(passingRun().result)
+  const assertion = result.progress.calls[1]!
+  Object.assign(assertion.contract!, {expectations: []})
+  assert.equal(createReplayCandidate(result).ok, false)
+})
+
+test('expect-text accepts a target-frozen value backed by ordered input references', () => {
+  const {result} = passingRun()
+  const registration = result.progress.calls[0]!
+  const registrationText = 'Open fill Mina Helmerwick'
+  Object.assign(registration.source, {text: registrationText})
+  Object.assign(registration.contract!.instructions[0]!, {span: {start: 0, end: 4}, quote: 'Open'})
+  Object.assign(registration.contract!.instructions[1]!, {span: {start: 5, end: 9}, quote: 'fill'})
+  Object.assign(registration.contract!, {inputs: [
+    {id: 'firstName', value: 'Mina', span: {start: 10, end: 14}, quote: 'Mina'},
+    {id: 'lastName', value: 'Helmerwick', span: {start: 15, end: 25}, quote: 'Helmerwick'},
+  ]})
+  Object.assign(registration.steps[0]!.operations[1]!.operation, {replay: {
+    kind: 'fill', locator: {role: 'textbox', name: 'Name'}, inputRef: {callId: 1, inputId: 'firstName'},
+  }})
+
+  const assertion = result.progress.calls[1]!
+  const assertionText = 'Name is Mina Helmerwick'
+  Object.assign(assertion.source, {text: assertionText})
+  Object.assign(assertion.contract!.instructions[0]!, {
+    span: {start: 0, end: assertionText.length}, quote: assertionText,
+    inputRefs: [{callId: 1, inputId: 'firstName'}, {callId: 1, inputId: 'lastName'}],
+  })
+  Object.assign(assertion.contract!, {expectations: [{id: 'name', value: 'Mina Helmerwick', span: {start: 0, end: assertionText.length},
+    quote: assertionText, inputRefs: [{callId: 1, inputId: 'firstName'}, {callId: 1, inputId: 'lastName'}]}]})
+  Object.assign(assertion.steps[0]!.operations[0]!.operation, {replay: {
+    kind: 'expect-text', locator: {role: 'textbox', name: 'Name'}, expectationId: 'name', expected: 'Mina Helmerwick',
+  }})
+  const validName = createReplayCandidate(result)
+  assert.equal(validName.ok, true, JSON.stringify(validName))
+
+  for (const expected of ['Mina', 'Helmerwick', 'Mina Helmerwickx', 'Mina Sampletown']) {
+    const altered = structuredClone(result)
+    Object.assign(altered.progress.calls[1]!.steps[0]!.operations[0]!.operation, {replay: {
+      kind: 'expect-text', locator: {role: 'textbox', name: 'Name'}, expectationId: 'name', expected,
+    }})
+    assert.equal(createReplayCandidate(altered).ok, false, `invalid composite expectation must be rejected: ${expected}`)
+  }
+})
+
+test('all Petclinic expectation patterns validate their own references, including mixed independent expectations', () => {
+  const values = {firstName: 'Mina', lastName: 'Helmerwick', address: '42 Test Lane', city: 'Sampletown', telephone: '2025550142'}
+  const inputIds: Record<string, string[]> = {
+    name: ['firstName', 'lastName'], address: ['address'], city: ['city'], telephone: ['telephone'],
+  }
+  const expectedValues: Record<string, string> = {
+    name: 'Mina Helmerwick', address: values.address, city: values.city, telephone: values.telephone,
+  }
+  const wrongValues: Record<string, string> = {
+    name: values.address, address: expectedValues.name, city: values.telephone, telephone: values.city,
+  }
+  function assertionRun(expectationIds: string[], independentCity = false): RunResult {
+    const {result} = passingRun()
+    const registration = result.progress.calls[0]!
+    const registrationText = `Open fill ${values.firstName} ${values.lastName} ${values.address} ${values.city} ${values.telephone}`
+    Object.assign(registration.source, {text: registrationText})
+    Object.assign(registration.contract!.instructions[0]!, {span: {start: 0, end: 4}, quote: 'Open'})
+    Object.assign(registration.contract!.instructions[1]!, {span: {start: 5, end: 9}, quote: 'fill'})
+    Object.assign(registration.contract!, {inputs: Object.entries(values).map(([id, value]) => {
+      const start = registrationText.indexOf(value)
+      return {id, value, span: {start, end: start + value.length}, quote: value}
+    })})
+    Object.assign(registration.steps[0]!.operations[1]!.operation, {replay: {
+      kind: 'fill', locator: {role: 'textbox', name: 'Name'}, inputRef: {callId: 1, inputId: 'firstName'},
+    }})
+
+    const assertion = result.progress.calls[1]!
+    const assertionText = expectationIds.map(id => id === 'city' && independentCity
+      ? '市が Newtown と一致することを確認する'
+      : `${id === 'name' ? 'Name' : id === 'address' ? 'Address' : id === 'city' ? 'City' : 'Telephone'} is ${expectedValues[id]}`)
+      .join('; ')
+    Object.assign(assertion.source, {text: assertionText})
+    const refs = expectationIds.filter(id => !(id === 'city' && independentCity)).flatMap(id => inputIds[id]!.map(inputId => ({callId: 1, inputId})))
+    const cityStart = assertionText.indexOf('Newtown')
+    Object.assign(assertion, {contract: {
+      instructions: [{kind: 'expectation', span: {start: 0, end: assertionText.length}, quote: assertionText,
+        stepIds: ['details'], inputRefs: refs}],
+      inputs: [],
+      expectations: expectationIds.map(id => {
+        const independent = id === 'city' && independentCity
+        return {id, value: independent ? 'Newtown' : expectedValues[id],
+          quote: independent ? 'Newtown' : assertionText,
+          span: independent ? {start: cityStart, end: cityStart + 7} : {start: 0, end: assertionText.length},
+          ...(!independent ? {inputRefs: inputIds[id]!.map(inputId => ({callId: 1, inputId}))} : {})}
+      }),
+      steps: [{id: 'details', postconditions: [], expectations: expectationIds}],
+    }})
+    Object.assign(assertion.steps[0]!, {
+      id: 'details',
+      operations: expectationIds.map((id, index) => ({operation: {id: `check-${id}`, effect: 'read', replay: {
+        kind: 'expect-text', locator: {role: 'row', name: id}, expectationId: id,
+        expected: id === 'city' && independentCity ? 'Newtown' : expectedValues[id],
+      }}, attemptId: index + 1, startedAt: index + 1, state: 'confirmed', evidence: [{runId: result.progress.runId, id: `operation-${id}`}]})),
+      expectations: expectationIds.map(id => ({id, evidence: [{runId: result.progress.runId, id: `assert-${id}`}]})),
+    })
+    return result
+  }
+
+  const patterns: Array<{name: string; ids: string[]; independentCity?: boolean}> = [
+    {name: 'detail-name', ids: ['name']},
+    {name: 'name-address', ids: ['name', 'address']},
+    {name: 'city-phone', ids: ['city', 'telephone']},
+    {name: 'details', ids: ['name', 'address', 'city', 'telephone'], independentCity: true},
+    {name: 'detail-address', ids: ['address']},
+    {name: 'detail-city', ids: ['city'], independentCity: true},
+    {name: 'detail-phone', ids: ['telephone']},
+  ]
+  for (const pattern of patterns) {
+    const result = assertionRun(pattern.ids, pattern.independentCity)
+    const candidate = createReplayCandidate(result)
+    assert.equal(candidate.ok, true, `${pattern.name}: ${JSON.stringify(candidate)}`)
+    const wrong = structuredClone(result)
+    const wrongId = pattern.ids.find(id => !(id === 'city' && pattern.independentCity)) ?? pattern.ids[0]!
+    const wrongOperation = wrong.progress.calls[1]!.steps[0]!.operations.find(operation =>
+      operation.operation.replay?.kind === 'expect-text' && operation.operation.replay.expectationId === wrongId)
+    assert.ok(wrongOperation)
+    Object.assign(wrongOperation!.operation, {replay: {
+      kind: 'expect-text', locator: {role: 'row', name: wrongId},
+      expectationId: wrongId, expected: wrongValues[wrongId],
+    }})
+    assert.equal(createReplayCandidate(wrong).ok, false, `${pattern.name} must reject another field's value`)
+  }
+
+  const mixed = assertionRun(['name', 'address', 'city', 'telephone'], true)
+  for (const badRefs of [
+    [{callId: 1, inputId: 'lastName'}, {callId: 1, inputId: 'firstName'}, {callId: 1, inputId: 'address'}, {callId: 1, inputId: 'telephone'}],
+    [{callId: 1, inputId: 'firstName'}, {callId: 1, inputId: 'lastName'}, {callId: 1, inputId: 'telephone'}],
+    [{callId: 1, inputId: 'firstName'}, {callId: 1, inputId: 'lastName'}, {callId: 1, inputId: 'address'},
+      {callId: 1, inputId: 'telephone'}, {callId: 1, inputId: 'city'}],
+    [{callId: 1, inputId: 'firstName'}, {callId: 1, inputId: 'lastName'}, {callId: 2, inputId: 'address'},
+      {callId: 1, inputId: 'telephone'}],
+  ]) {
+    const altered = structuredClone(mixed)
+    Object.assign(altered.progress.calls[1]!.contract!.instructions[0]!, {inputRefs: badRefs})
+    assert.equal(createReplayCandidate(altered).ok, false, 'mismatched, reordered, extra, or wrong-source references must be rejected')
+  }
+  const alteredFrozenValue = structuredClone(mixed)
+  Object.assign(alteredFrozenValue.progress.calls[1]!.steps[0]!.operations[0]!.operation, {replay: {
+    kind: 'expect-text', locator: {role: 'row', name: 'name'}, expectationId: 'name', expected: 'Mina Newtown',
+  }})
+  assert.equal(createReplayCandidate(alteredFrozenValue).ok, false, 'an independent city value cannot satisfy the name expectation')
+
+  for (const unknownId of ['toString', 'constructor', '__proto__']) {
+    const altered = structuredClone(passingRun().result)
+    Object.assign(altered.progress.calls[1]!.contract!.steps[0]!, {expectations: [unknownId]})
+    Object.assign(altered.progress.calls[1]!.steps[0]!, {expectations: [{id: unknownId, evidence: [{runId: 'run-1', id: 'assert'}]}]})
+    Object.assign(altered.progress.calls[1]!.steps[0]!.operations[0]!.operation, {replay: {
+      kind: 'expect-text', locator: {role: 'textbox', name: 'Name'}, expectationId: unknownId, expected: 'Mira',
+    }})
+    assert.equal(createReplayCandidate(altered).ok, false, `unknown expectation ID must reject without throwing: ${unknownId}`)
+  }
+})
+
+test('disabled cache resolution is inconclusive with zero requests at the changed Newtown expectation', () => {
+  const {result} = passingRun()
+  const old = structuredClone(result)
+  const registrationText = 'Open and fill Mira City Sampletown'
+  const register = old.progress.calls[0]!
+  Object.assign(register.source, {text: registrationText})
+  Object.assign(register, {contract: {...register.contract!, inputs: [
+    {id: 'name', value: 'Mira', span: {start: registrationText.indexOf('Mira'), end: registrationText.indexOf('Mira') + 4}, quote: 'Mira'},
+    {id: 'city', value: 'Sampletown', span: {start: registrationText.indexOf('Sampletown'), end: registrationText.length}, quote: 'Sampletown'},
+  ]}})
+  const oldAssertion = '詳細の市が登録時の入力に一致する'
+  const cachedAssert = old.progress.calls[1]!
+  Object.assign(cachedAssert.source, {text: oldAssertion})
+  Object.assign(cachedAssert, {contract: {instructions: [{kind: 'expectation', span: {start: 0, end: oldAssertion.length},
+    quote: oldAssertion, stepIds: ['city'], inputRefs: [{callId: 1, inputId: 'city'}]}],
+    expectations: [{id: 'city', value: 'Sampletown', span: {start: 0, end: oldAssertion.length}, quote: oldAssertion,
+      inputRefs: [{callId: 1, inputId: 'city'}]}],
+    steps: [{id: 'city', postconditions: [], expectations: ['city']}]}})
+  Object.assign(cachedAssert.steps[0]!, {id: 'city', expectations: [{id: 'city', evidence: [{runId: 'run-1', id: 'assert'}]}]})
+  Object.assign(cachedAssert.steps[0]!.operations[0]!, {operation: {id: 'check-op', effect: 'read', replay: {
+    kind: 'expect-text', locator: {role: 'row', name: 'City'}, expectationId: 'city', expected: 'Sampletown',
+  }}})
+  const created = createReplayCandidate(old)
+  assert.equal(created.ok, true, JSON.stringify(created))
+  if (!created.ok) return
+  const scope = {tenant: 'petclinic-test', project: 'chromium', specPath: 'owner.spec.ts', testPath: ['register owner'],
+    environmentProfile: 'fresh-h2-v1', formatVersion: 1, targetVersion: 'petclinic-v1'}
+  const previousContracts = created.value.calls.slice(0, 1).map(item => createHash('sha256').update(JSON.stringify(item.contract)).digest('hex'))
+  const current = [
+    {id: 1, kind: 'act' as const, text: registrationText, contractVersion: scope.targetVersion, priorContracts: [], inputRefs: []},
+    {id: 2, kind: 'assert' as const, text: '詳細の市が Newtown と一致することを確認する', contractVersion: scope.targetVersion,
+      priorContracts: previousContracts, inputRefs: []},
+  ]
+  const lookup = replayCache.loadReplay(current, scope, {scope, candidate: created.value, sourceResult: old})
+  assert.deepEqual(lookup.kind, 'hit')
+  if (lookup.kind !== 'hit') return
+  assert.equal(lookup.firstDifference, 1)
+  assert.equal(lookup.reusablePrefix, 1)
+  const disabled = replayCache.resolveReplayLookup(lookup, 2, 'disabled')
+  assert.deepEqual(disabled, {kind: 'inconclusive', reason: 'cache-mismatch', firstCallId: 2, requestsIssued: 0})
+  const allowed = replayCache.resolveReplayLookup(lookup, 2, 'allowed')
+  assert.deepEqual(allowed, {kind: 'ai-required', firstCallId: 2, requestsIssued: 0})
 })

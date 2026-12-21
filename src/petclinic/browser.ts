@@ -289,12 +289,22 @@ export class PetclinicBrowser {
       else if (assert ? proposal.action !== 'compare' && proposal.action !== 'verify-search' : proposal.action !== 'fill' && proposal.action !== 'click') denialCode = 'action-kind-not-allowed'
       let submission = false
       let search = false
-      const inputMatches = (field: Field) => !!instruction?.inputRefs?.some(ref => {
-        const source = progress.calls[ref.callId - 1]
-        const input = source?.contract?.inputs?.find(input => input.id === ref.inputId)
-        return ref.inputId === field && source?.source.id === ref.callId && input?.value === this.#input[field]
-          && source.source.text.slice(input.span.start, input.span.end) === input.quote && input.quote === input.value
-      })
+      const inputMatches = (field: Field) => {
+        const current = progress.calls[attempt.callId - 1]
+        const inputReference = instruction?.inputRefs?.find(ref => ref.inputId === field)
+        if (inputReference) {
+          const source = progress.calls[inputReference.callId - 1]
+          const input = source?.contract?.inputs?.find(input => input.id === inputReference.inputId)
+          return source?.source.id === inputReference.callId && input?.value === this.#input[field]
+            && source.source.text.slice(input.span.start, input.span.end) === input.quote && input.quote === input.value
+        }
+        const independent = current?.contract?.expectations?.find(item => item.id === field)
+        return !!independent && current?.source.id === attempt.callId && Number.isInteger(independent.span.start)
+          && Number.isInteger(independent.span.end) && independent.span.start >= 0
+          && independent.span.end <= current.source.text.length && independent.value === independent.quote
+          && current.source.text.slice(independent.span.start, independent.span.end) === independent.quote
+          && plan?.expectations.includes(field) === true && instruction?.quote.includes(independent.quote) === true
+      }
       if (allowed && proposal.action === 'verify-search') {
         allowed = !!plan?.expectations.includes('single-result') && !!this.#registeredUrl
           && this.#search?.detail === this.#registeredUrl && this.#page.url() === this.#registeredUrl
@@ -380,7 +390,8 @@ export class PetclinicBrowser {
         await located.locator.fill(this.#input[proposal.field], {timeout: 10000})
       } else if (proposal.action === 'compare' && located) {
         const observed = normal(await located.locator.getByRole('cell').innerText({timeout: 1000}))
-        const expected = proposal.field === 'name' ? `${this.#input.firstName} ${this.#input.lastName}` : this.#input[proposal.field]
+        const frozen = progress.calls[attempt.callId - 1]?.contract?.expectations?.find(item => item.id === proposal.field)
+        const expected = frozen?.value ?? (proposal.field === 'name' ? `${this.#input.firstName} ${this.#input.lastName}` : this.#input[proposal.field])
         evidence.push(await this.#event('comparison', {...attempt, field: proposal.field, observed, expected}))
         if (observed !== normal(expected)) return {state: 'mismatch', expectationId: proposal.field, reason: 'The observed value differs from the expected input', evidence}
         expectations = [proposal.field]
