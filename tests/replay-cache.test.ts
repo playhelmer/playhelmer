@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { canReuseOperation, createReplayKey, planReplayCalls, planReplayOperations, ReplayReuseWindow, replayTestPath, type ReplayCallFingerprint, type ReplayOperationFingerprint, type ReplayScope } from '../src/replay-cache.ts'
+import { closeReplaySuffixForStep } from '../src/petclinic/target.ts'
 
 const scope: ReplayScope = {
   tenant: 'clinic-demo', project: 'chromium', specPath: 'examples/petclinic/owner.spec.ts',
@@ -86,6 +87,20 @@ test('operation divergence monotonically invalidates the Encore call suffix', ()
   assert.equal(window.canReuseCall(4), false)
   window.invalidateFrom(5)
   assert.equal(window.limit, 2, 'later divergences cannot move the cutoff forward')
+})
+
+test('target step completion detects appended and deleted operations and closes later call reuse', () => {
+  const reuseWindow = new ReplayReuseWindow(4)
+  const added = closeReplaySuffixForStep(reuseWindow, 3, 2, 2, false)
+  assert.equal(added, 'operation-added', 'the saved operation list is exhausted while the step remains incomplete')
+  assert.equal(reuseWindow.canReuseCall(4), false)
+  assert.equal(closeReplaySuffixForStep(reuseWindow, 4, 1, 1, true), undefined)
+
+  const deletedWindow = new ReplayReuseWindow(4)
+  const deleted = closeReplaySuffixForStep(deletedWindow, 3, 3, 2, true)
+  assert.equal(deleted, 'operation-deleted', 'the step completed with a saved operation still unused')
+  assert.equal(deletedWindow.canReuseCall(4), false)
+  assert.equal(closeReplaySuffixForStep(deletedWindow, 3, 2, 2, true), undefined, 'matching saved operations may complete the step')
 })
 
 test('operation reuse requires current-run evidence and verified current preconditions', () => {

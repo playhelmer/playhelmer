@@ -112,6 +112,16 @@ export class ReplayReuseWindow {
   get limit(): number { return this.#limit }
 }
 
+/** Detect when a target step consumes too many saved operations or completes too early. */
+export function replayStepBoundaryDifference(savedOperationCount: number, currentOperationCount: number,
+  stepComplete: boolean): 'operation-added' | 'operation-deleted' | undefined {
+  if (!Number.isSafeInteger(savedOperationCount) || savedOperationCount < 0
+    || !Number.isSafeInteger(currentOperationCount) || currentOperationCount < 0) throw new TypeError('Invalid replay operation count')
+  if (stepComplete && currentOperationCount < savedOperationCount) return 'operation-deleted'
+  if (!stepComplete && currentOperationCount >= savedOperationCount) return 'operation-added'
+  return undefined
+}
+
 /** Operation-level ordered diff; a tail deletion is reported at its first absent index. */
 export function planReplayOperations(saved: readonly ReplayOperationFingerprint[], current: readonly ReplayOperationFingerprint[]): ReplayDiff {
   if (!Array.isArray(saved) || !Array.isArray(current)) throw new TypeError('Invalid replay operation sequence')

@@ -51,9 +51,11 @@ JDK 17.0.21.1+2、固定 Chromium Headless Shell 161.0.8219.4、新規 H2、Cook
 
 ### 契約とブラウザー操作を接続した再検証
 
-`JAVA_HOME` と `PETCLINIC_JAR` を指定して `sh spikes/isolated.sh petclinic-browser` を実行する。`CLINIC_BROWSER_CASE` で `normal`、`storage-failure`、`outside`、`assert-click`、`mismatch`、`extra-page` を選べる。各実行は固定版 Petclinic と新規 H2 を起動し、実行記録を `.playhelmer/` に保存する。`PLAYHELMER_TEST_ARTIFACTS` で保存先を指定できる。
+`JAVA_HOME` と `PETCLINIC_JAR` を指定して `sh spikes/isolated.sh petclinic-browser` を実行する。`CLINIC_BROWSER_CASE` で `normal`、`storage-failure`、`outside`、`assert-click`、`mismatch`、`extra-page`、`assertion-mismatch`、`assertion-ambiguous`、`assertion-throw`、`count-assertion-mismatch`、`count-assertion-throw` を選べる。各実行は固定版 Petclinic と新規 H2 を起動し、実行記録を `.playhelmer/` に保存する。`PLAYHELMER_TEST_ARTIFACTS` で保存先を指定できる。
 
-制御したモデル相当の応答を使い、凍結済み契約・工程と画面観測の両方に結び付いた提案から、標準の `locator.click()` で実フォームを送信する。正常試行では送信・応答が各一件で、再検索は一件の詳細へ遷移した。保存失敗注入では試行開始と `dispatching` の同一 ID を記録した状態で転送・登録ゼロを観測した。許可外の操作と assert 中のクリックは拒否された。詳細の表示値を意図的に変えた試行は不合格になり、サーバーから読み出した内容は assert の前後で変わらなかった。論理証拠の fixture 統合と Encore による再演・引き継ぎの実証は後続タスクの対象。
+制御したモデル相当の応答を使い、凍結済み契約・工程と画面観測の両方に結び付いた提案から、標準の `locator.click()` で実フォームを送信する。正常試行では送信・応答が各一件で、再検索は一件の詳細へ遷移した。保存失敗注入では試行開始と `dispatching` の同一 ID を記録した状態で転送・登録ゼロを観測した。許可外の操作と assert 中のクリックは拒否された。詳細の表示値を意図的に変えた試行は不合格になり、サーバーから読み出した内容は assert の前後で変わらなかった。
+
+標準 assertion の例外分類では、Playwright assertion が例外を返しても、見出しで一意に特定した行の実測値が期待値と異なる場合だけ `failed` にする。重複 row locator (`assertion-ambiguous`) と、値は一致しているのに assertion が例外になった場合 (`assertion-throw`) は、どちらも AI 無効の `inconclusive` になる。値が異なる状態で一意 row に対する標準 `toHaveText` が例外となる `assertion-mismatch` は、対象値の独立読取で不一致を確定して `failed` になる。`single-result` も同様に、見出し件数2件と `toHaveCount(1)` の例外は `failed`、件数1件なのに assertion 側が例外になるケースは `inconclusive` になる。
 
 追加 Page を実際に作成した試行では、対応環境の前提違反を記録して判定不能とし、登録の転送・登録がゼロであることを確認した。
 
@@ -169,7 +171,7 @@ origin/develop を取得し、`fb623b14516e046d7b8397a3738422017e4ed91d` が現�
 
 公開した同じケースを別の新規 Petclinic プロセス・H2 で再演した。再演は PASS、登録 POST 1件、期待値5件を照合し、モデル接続生成0回・API key 読取0回・モデル HTTP 要求0回だった。自然言語の後続期待値を変更したケースでは、先行する登録と `single-result` だけを再演し、登録1件を確認した後、旧候補の後続を使わず `inconclusive` で停止した。モデル接続生成0回・API key 読取0回・モデル要求0回。期待値を観測値に置き換える処理はない。
 
-タスク変更後の標準 `npm test` は4件 PASS、実モデル専用2件 SKIP。API key を unset して実行したため、この標準ゲートでのモデル要求は0件。別途実施した初回合格・公開・新規H2再演の記録は上記のとおり。最終 `npm run check`、`npm run test:unit`（14/14）、`git diff --check` は成功。PR #18 の最初の外部レビューは REQUEST CHANGES。修正後の独立レビューは未完了で、結果を下記に追記する。
+タスク変更後の標準 `npm test` は4件 PASS、実モデル専用2件 SKIP。API key を unset して実行したため、この標準ゲートでのモデル要求は0件。別途実施した初回合格・公開・新規H2再演の記録は上記のとおり。最終 `npm run check`、`npm run test:unit`（14/14）、`git diff --check` は成功。PR #18 の最初の外部レビューは REQUEST CHANGES。今回の追加独立再レビューは blocking findings なし。
 
 ## PR #18 外部レビュー後の修正
 
@@ -186,13 +188,17 @@ origin/develop を取得し、`fb623b14516e046d7b8397a3738422017e4ed91d` が現�
 | --- | --- | --- | --- | --- |
 | 空キャッシュ・実モデル初回 | PASS、公開済み | 1 / 5 (`single-result`, `name`, `address`, `city`, `telephone`) | 1 / 16 / 16 | AI, unverified（初回） |
 | 同じ公開 revision を新規 H2 で再演、AI 利用可 | PASS | 1 / 5 | 0 / 0 / 0 | encore, verified; 4 calls / 17 operations |
-| 市の自然言語期待を Newtown に変更、AI 無効 | inconclusive | 1 / `single-result` まで | 0 / 0 / 0 | 旧先行3 calls / 23 operations のみ、差分 call 4で停止 |
+| 市の自然言語期待を Newtown に変更、AI 無効 | inconclusive | 1 / `single-result` まで | 0 / 0 / 0 | 旧先行3 calls / 13 operations のみ、差分 call 4で停止 |
 | 同じ変更、AI 有効 | failed（表示は Sampletown） | 1 / `single-result`, `city` | 1 / 1 / 1 | mixed, mismatch; 差分 call 4、旧後続を不使用 |
 
-生成済みコードの operation 関数を直接 import / invocation する単体試験、詳細 header/value の生成試験、locator 値の入替えブラウザー試験を追加した。`sh tests/run-fixture-failures.sh` は mismatch、無効な提案、期限切れ、観測遅延を理由付きで拒否し、各レポート証拠の添付まで完了した。
+AI有効の変更期待値では、モデルが未対応の解釈を返した試行が1回あり、その run は `inconclusive` で安全に停止した。同じ条件の再試行では解釈が通り、Newtown と Sampletown の不一致を `failed` と確認した。無効なモデル解釈を合格や不一致に読み替えない。
+
+生成済みコードの operation 関数を直接 import / invocation する単体試験、詳細 header/value の生成試験、locator 値の入替えブラウザー試験を追加した。target は工程完了の早期 return 前に保存操作の未使用末尾を検出し、工程未完了で保存列を使い切った場合も追加操作として差分化する。どちらも共有 reuse window を下げる。Petclinic target が使う `closeReplaySuffixForStep` を直接呼ぶ回帰で、call 3 の追加・削除差分後に call 4 が再利用できないことを確認した。`sh tests/run-fixture-failures.sh` は mismatch、無効な提案、期限切れ、観測遅延を理由付きで拒否し、各レポート証拠の添付まで完了した。
+
+標準 `toHaveText` の例外と確定した期待値不一致を分離した。重複した City row により Playwright assertion が例外になるケース、および期待値が実測と一致しているのに assertion が例外となる注入ケースは `inconclusive`。一意の City row の実測値が期待値と異なるケースは assertion 例外があっても `failed`。同じ分類を `single-result` の見出し件数でも確認した。
 
 品質ゲートは `npm run check` 成功、`npm run test:unit` 14/14、`git diff --check` 成功、標準 `npm test` 4 PASS / 実モデル専用2 SKIP。標準ゲートの SKIP は上表の別途実測とは別扱い。Chromium は既存 README の `/proc/self/maps` 再現条件に従い、固定設定と起動引数を変えず権限付き実行コンテキストで起動した。
 
 差分管理のユニット試験には途中変更・追加・削除・並べ替え・末尾削除と先行証拠不足の拒否を含む。UI 復旧、未確定送信からの継続、モデル失敗時の新候補発行はグループ4の範囲であり、ここでは実装していない。
 
-独立レビュー結果: **blocking findings なし**。operation 差分後の後続 call で保存契約だけが再利用される経路を初回レビューが blocking と指摘したため、共有再利用上限を導入し、operation 差分も call 差分と同じく後続 suffix を恒久的に閉じるよう修正。再レビューで修正を確認し、他の production blocker はないと判定した。非ブロッキングの提案は、`ReplayReuseWindow` の単体回帰に加えて `createPetclinicTarget` を call N の operation divergence から call N+1 まで直接駆動する統合回帰の追加。
+独立レビュー結果: **APPROVE、blocking findings なし**。operation 差分後の後続 call で保存契約だけが再利用される経路を初回レビューが blocking と指摘したため、共有再利用上限を導入し、operation 差分も call 差分と同じく後続 suffix を恒久的に閉じるよう修正。再レビューで target が利用する step-boundary 関数の追加・削除双方と、後続callの reuse window が閉じるテストを確認した。Playwright assertion 例外も、独立した値/件数観測で確定した不一致だけが `failed`、曖昧・検証不能状態は `inconclusive` になることを承認済み仕様と照合した。

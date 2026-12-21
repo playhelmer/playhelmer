@@ -394,27 +394,37 @@ export class PetclinicBrowser {
         else await located.locator.fill(this.#input[proposal.field], {timeout: 10000})
       } else if (proposal.action === 'compare' && located) {
         operationStage = 'standard-expect-text'
-        let nativeAssertionFailed = false
+        let assertionError: unknown
         if (runStandardCode) {
-          try { await runStandardCode() } catch { nativeAssertionFailed = true }
+          try { await runStandardCode() } catch (error) { assertionError = error }
         }
+        const standardRowCount = await this.#page.getByRole('row').filter({
+          has: this.#page.getByRole('rowheader', {name: detailLabels[proposal.field], exact: true}),
+        }).count()
         const observed = normal(await located.locator.getByRole('cell').innerText({timeout: 1000}))
         const frozen = progress.calls[attempt.callId - 1]?.contract?.expectations?.find(item => item.id === proposal.field)
         const expected = frozen?.value ?? (proposal.field === 'name' ? `${this.#input.firstName} ${this.#input.lastName}` : this.#input[proposal.field])
-        evidence.push(await this.#event('comparison', {...attempt, field: proposal.field, observed, expected}))
-        if (nativeAssertionFailed || observed !== normal(expected)) return {state: 'mismatch', expectationId: proposal.field, reason: 'The observed value differs from the source-backed field expectation', evidence}
+        evidence.push(await this.#event('comparison', {...attempt, field: proposal.field, observed, expected,
+          standardRowCount, standardAssertion: assertionError ? 'threw' : 'completed'}))
+        if (standardRowCount !== 1) return stop('expectation-unverifiable', 'The standard Playwright locator did not identify exactly one detail row')
+        if (observed !== normal(expected)) return {state: 'mismatch', expectationId: proposal.field, reason: 'The observed value differs from the source-backed field expectation', evidence}
+        if (assertionError) return stop('expectation-unverifiable', 'The standard Playwright assertion threw before it could confirm the expected value')
         expectations = [proposal.field]
       } else if (proposal.action === 'verify-search') {
         operationStage = 'standard-expect-count'
-        let nativeAssertionFailed = false
+        let assertionError: unknown
         if (runStandardCode) {
-          try { await runStandardCode() } catch { nativeAssertionFailed = true }
+          try { await runStandardCode() } catch (error) { assertionError = error }
         }
         const observedCount = await this.#page.getByRole('heading', {name: 'Owner Information', exact: true}).count()
         evidence.push(await this.#event('comparison', {...attempt, field: 'single-result', observed: String(observedCount), expected: '1'}))
-        if (nativeAssertionFailed || observedCount !== 1 || this.#search?.detail !== this.#registeredUrl || this.#page.url() !== this.#registeredUrl) {
+        if (this.#search?.detail !== this.#registeredUrl || this.#page.url() !== this.#registeredUrl) {
+          return stop('expectation-unverifiable', 'The current page is not the registered owner search result')
+        }
+        if (observedCount !== 1) {
           return {state: 'mismatch', expectationId: 'single-result', reason: 'The surname search did not resolve to exactly the registered owner', evidence}
         }
+        if (assertionError) return stop('expectation-unverifiable', 'The standard Playwright count assertion threw before it could confirm the result')
         expectations = ['single-result']
       } else if (proposal.action === 'click' && located) {
         operationStage = 'standard-click'

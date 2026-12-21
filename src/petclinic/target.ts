@@ -7,7 +7,7 @@ import type { ReplayDescriptor } from '../domain.ts'
 import type { LogicalRunRecord } from '../evidence.ts'
 import { loadReplayFunctions } from '../replay.ts'
 import type { ReplayCandidate, ReplayOperationFunction, ReplayOperationSource } from '../replay.ts'
-import { loadReplay, planReplayOperations, ReplayReuseWindow } from '../replay-cache.ts'
+import { loadReplay, planReplayOperations, replayStepBoundaryDifference, ReplayReuseWindow } from '../replay-cache.ts'
 import type { ReplayCacheVersion, ReplayOperationFingerprint, ReplayScope } from '../replay-cache.ts'
 import { PetclinicBrowser } from './browser.ts'
 import type { BrowserProposal, OwnerInput } from './browser.ts'
@@ -49,6 +49,14 @@ function operationFingerprint(callId: number, stepId: string, operationId: strin
   contract: unknown): ReplayOperationFingerprint {
   return {callId, stepId, operationId, attemptId, kind: action.kind, body: action, contract,
     inputRefs: action.kind === 'fill' ? [action.inputRef] : []}
+}
+
+/** Keep the Petclinic target's call suffix closed when its current step adds or removes operations. */
+export function closeReplaySuffixForStep(window: ReplayReuseWindow, callId: number, savedOperationCount: number,
+  currentOperationCount: number, stepComplete: boolean): 'operation-added' | 'operation-deleted' | undefined {
+  const difference = replayStepBoundaryDifference(savedOperationCount, currentOperationCount, stepComplete)
+  if (difference) window.invalidateFrom(callId)
+  return difference
 }
 
 /** 次の操作の選択をモデルに委ね、対象境界が提案を検証する。 */
@@ -145,16 +153,26 @@ export async function createPetclinicTarget(page: Page, record: Pick<LogicalRunR
     },
     async nextOperation(step, current) {
       try {
+        const call = current.calls.at(-1)
         const planned = current.calls.at(-1)?.contract?.steps.find(item => item.id === step.id)
         if (!planned) return stop('The active step is unavailable')
-        if (planned.postconditions.every(id => step.postconditions.some(item => item.id === id))
+        const stepComplete = planned.postconditions.every(id => step.postconditions.some(item => item.id === id))
           && planned.expectations.every(id => step.expectations.some(item => item.id === id))
-          && step.operations.some(item => item.state === 'confirmed')) return {ok: true, value: null}
+          && step.operations.some(item => item.state === 'confirmed')
+        if (call && verifiedReplayCalls.has(call.source.id) && !invalidatedCalls.has(call.source.id)) {
+          const savedCount = replayCandidate?.operations.filter(item => item.callId === call.source.id && item.stepId === step.id).length ?? 0
+          const boundaryDifference = closeReplaySuffixForStep(replayWindow, call.source.id, savedCount, step.operations.length, stepComplete)
+          if (boundaryDifference === 'operation-deleted') {
+            invalidateOperationsFrom(call.source.id, 'operation-deleted-at-step-completion')
+          } else if (boundaryDifference === 'operation-added') {
+            invalidateOperationsFrom(call.source.id, 'operation-added-after-saved-suffix')
+          }
+        }
+        if (stepComplete) return {ok: true, value: null}
         if (++count > 40) return stop('Proposal budget exhausted')
         if (deadlineReached()) return stop('Run deadline reached')
         const observation = await browser.observe()
         if (deadlineReached()) return stop('Run deadline reached')
-        const call = current.calls.at(-1)
         let replayOperation: ReplayOperationSource | undefined
         if (verifiedReplayCalls.has(call?.source.id ?? -1) && !invalidatedCalls.has(call!.source.id)) {
           const savedOperations = replayCandidate?.operations.filter(item => item.callId === call!.source.id && item.stepId === step.id) ?? []
