@@ -285,7 +285,8 @@ export async function createPetclinicTarget(page: Page, record: Pick<LogicalRunR
         ...(firstDifferenceCallId === undefined ? {} : {firstDifferenceCallId, differenceReason}) }
     },
   }
-  return {target, close: async () => { modelController.abort(); await browser.close() },
+  return {target, reconcile: () => browser.reconcileSubmission(),
+    close: async () => { modelController.abort(); await browser.close() },
     violation: () => browser.environmentViolation, statistics: () => browser.statistics}
 }
 

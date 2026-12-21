@@ -14,8 +14,14 @@ export type BrowserProposal = Readonly<
   | {action: 'compare'; candidateId: string; observationId: string; field: Detail}
   | {action: 'verify-search'; observationId: string}
 >
+export type SubmissionReconciliation = Readonly<
+  | {state: 'not-dispatched'; evidence: readonly EvidenceRef[]}
+  | {state: 'registered'; evidence: readonly EvidenceRef[]}
+  | {state: 'uncertain'; reason: string; evidence: readonly EvidenceRef[]}
+>
 type Located = {candidate: Candidate; locator: Locator}
 type Permit = {attempt: OperationAttempt; consumed: boolean; response?: string}
+type BrowserTestHooks = Readonly<{afterTransferResponse?: () => Promise<void>}>
 
 const fields = ['firstName', 'lastName', 'address', 'city', 'telephone'] as const
 const labels: Record<Field, string> = {firstName: 'First Name', lastName: 'Last Name', address: 'Address', city: 'City', telephone: 'Telephone'}
@@ -63,6 +69,7 @@ export class PetclinicBrowser {
   readonly #origin: string
   readonly #record: Pick<RunRecord, 'runId' | 'append'>
   readonly #input: OwnerInput
+  readonly #testHooks: BrowserTestHooks
   readonly #route: (route: Route) => Promise<void>
   readonly #pending = new Set<Promise<void>>()
   readonly #worker = () => this.#markUnsupported('dedicated Worker')
@@ -85,13 +92,16 @@ export class PetclinicBrowser {
   #activeAttempt?: OperationAttempt
   #blocked?: {reason: string; evidence?: EvidenceRef}
   #closed = false
+  #activeExecution?: Promise<void>
+  #settleExecution?: () => void
 
-  private constructor(page: Page, origin: string, record: Pick<RunRecord, 'runId' | 'append'>, input: OwnerInput) {
+  private constructor(page: Page, origin: string, record: Pick<RunRecord, 'runId' | 'append'>, input: OwnerInput, testHooks: BrowserTestHooks) {
     this.#page = page
     this.#context = page.context()
     this.#origin = origin
     this.#record = record
     this.#input = Object.freeze({...input})
+    this.#testHooks = testHooks
     this.#route = route => {
       const task = this.#handle(route)
       this.#pending.add(task)
@@ -100,13 +110,14 @@ export class PetclinicBrowser {
     }
   }
 
-  static async attach(page: Page, origin: string, record: Pick<RunRecord, 'runId' | 'append'>, input: OwnerInput, environment: {serviceWorkers: 'block'}): Promise<PetclinicBrowser> {
+  static async attach(page: Page, origin: string, record: Pick<RunRecord, 'runId' | 'append'>, input: OwnerInput,
+    environment: {serviceWorkers: 'block'}, testHooks: BrowserTestHooks = {}): Promise<PetclinicBrowser> {
     if (new URL(origin).origin !== origin || !['http:', 'https:'].includes(new URL(origin).protocol)) throw Error('Invalid origin')
     if (environment?.serviceWorkers !== 'block' || page.url() !== 'about:blank' || page.workers().length
       || page.context().pages().length !== 1 || page.context().serviceWorkers().length !== 0) {
       throw Error('Petclinic needs a fresh, dedicated Page with Service Workers blocked')
     }
-    const browser = new PetclinicBrowser(page, origin, record, input)
+    const browser = new PetclinicBrowser(page, origin, record, input, testHooks)
     await page.context().route('**/*', browser.#route)
     page.on('worker', browser.#worker)
     page.on('websocket', browser.#socket)
@@ -174,6 +185,7 @@ export class PetclinicBrowser {
       if (post) this.#stats.fetchCalls++
       const response = await route.fetch({maxRedirects: 0, maxRetries: 0, timeout: 10000})
       if (post) this.#stats.responses++
+      if (post) await this.#testHooks.afterTransferResponse?.()
       const location = response.headers().location
       if (location) {
         const target = new URL(location, req.url())
@@ -266,6 +278,7 @@ export class PetclinicBrowser {
     runStandardCode?: () => Promise<void>): Promise<OperationOutcome> {
     if (this.#busy || this.#closed) return {state: 'stopped', stop: {code: 'concurrent-operation', reason: 'Operation boundary is closed or busy'}}
     this.#busy = true
+    this.#activeExecution = new Promise(resolve => { this.#settleExecution = resolve })
     let decision: EvidenceRef | undefined
     this.#blocked = undefined
     const stop = (code: string, reason: string): OperationOutcome => ({
@@ -477,18 +490,18 @@ export class PetclinicBrowser {
       } else if (proposal.action === 'click' && located) {
         operationStage = 'standard-click'
         if (search) this.#search = {attempt, url: this.#origin + '/owners?lastName=' + encodeURIComponent(this.#input.lastName)}
-        if (submission) this.#permit = {attempt, consumed: false}
+        const submissionPermit: Permit | undefined = submission ? {attempt, consumed: false} : undefined
+        if (submissionPermit) this.#permit = submissionPermit
         try {
           if (runStandardCode) await runStandardCode()
           else await located.locator.click({timeout: 10000})
         }
         finally {
-          const permit = this.#permit
-          this.#permit = undefined
+          if (this.#permit === submissionPermit) this.#permit = undefined
           if (submission) {
             await Promise.allSettled([...this.#pending])
-            if (permit?.consumed) {
-              this.#state = permit.response && this.#page.url() === permit.response ? 'registered' : 'uncertain'
+            if (submissionPermit?.consumed) {
+              this.#state = submissionPermit.response && this.#page.url() === submissionPermit.response ? 'registered' : 'uncertain'
             }
           }
         }
@@ -524,7 +537,94 @@ export class PetclinicBrowser {
       const type = error instanceof Error ? error.name : 'UnknownError'
       await this.#event('operation-error', {...attempt, errorType: type, errorStage: operationStage}).catch(() => undefined)
       return stop('operation-error', `The operation could not be safely completed (${type})`)
-    } finally { this.#busy = false; this.#activeAttempt = undefined }
+    } finally {
+      this.#busy = false
+      this.#activeAttempt = undefined
+      this.#settleExecution?.()
+      this.#settleExecution = undefined
+      this.#activeExecution = undefined
+    }
+  }
+
+  /** Revoke writes, wait for the current operation and all route handlers, then inspect the current Petclinic state. */
+  async reconcileSubmission(): Promise<SubmissionReconciliation> {
+    try {
+      this.#permit = undefined
+      const active = this.#activeExecution
+      if (active) await active
+      await Promise.allSettled([...this.#pending])
+      if (this.#closed || this.#unsupported || this.#context.pages().length !== 1 || this.#page.isClosed()) {
+        return {state: 'uncertain', reason: 'The browser session did not settle in a supported state', evidence: []}
+      }
+      if (this.#state === 'registered') {
+        return {state: 'registered', evidence: [await this.#event('submission-reconciled', {state: 'registered', source: 'correlated-response'})]}
+      }
+      if (this.#state === 'not-dispatched' && this.#stats.consumed === 0 && this.#stats.fetchCalls === 0) {
+        return {state: 'not-dispatched', evidence: [await this.#event('submission-reconciled', {state: 'not-dispatched', source: 'revoked-permit-and-settled-operation'})]}
+      }
+
+      // A missing result cannot prove a request was not applied. Only a matching, unique detail record
+      // establishes registration after transfer or a lost response.
+      const searchUrl = this.#origin + '/owners?lastName=' + encodeURIComponent(this.#input.lastName)
+      this.#search = {attempt: this.#activeAttempt ?? {callId: 0, stepId: 'reconcile', operationId: 'reconcile', attemptId: 0}, url: searchUrl}
+      let navigationError: unknown
+      try { await this.#page.goto(searchUrl, {waitUntil: 'domcontentloaded', timeout: 10000}) }
+      catch (error) { navigationError = error }
+      await Promise.allSettled([...this.#pending])
+      const stateEvidence: EvidenceRef[] = []
+      const response = this.#search?.response
+      if (navigationError && response?.status === 302 && this.#search?.detail
+        && allowedReadUrl(this.#origin, this.#search.detail)) {
+        try {
+          await this.#page.goto(this.#search.detail, {waitUntil: 'domcontentloaded', timeout: 10000})
+          navigationError = undefined
+        } catch (error) { navigationError = error }
+      }
+      if (navigationError && response?.status === 200 && this.#search?.url === searchUrl) {
+        try {
+          await this.#page.goto(searchUrl, {waitUntil: 'domcontentloaded', timeout: 10000})
+          navigationError = undefined
+        } catch (error) { navigationError = error }
+      }
+      const directDetail = response?.status === 302 && !!this.#search?.detail
+        && /^\/owners\/\d+$/.test(new URL(this.#search.detail).pathname) && this.#page.url() === this.#search.detail
+      if (directDetail) {
+        const observed: Record<Detail, string> = {name: '', address: '', city: '', telephone: ''}
+        let complete = true
+        for (const field of Object.keys(detailLabels) as Detail[]) {
+          const rows = this.#page.getByRole('row').filter({has: this.#page.getByRole('rowheader', {name: detailLabels[field], exact: true})})
+          if (await rows.count().catch(() => 0) !== 1) { complete = false; break }
+          observed[field] = normal(await rows.first().getByRole('cell').innerText().catch(() => ''))
+        }
+        const expected = {name: `${this.#input.firstName} ${this.#input.lastName}`, address: this.#input.address,
+          city: this.#input.city, telephone: this.#input.telephone}
+        const detailsMatch = complete && (Object.keys(expected) as Detail[]).every(field => observed[field] === expected[field])
+        stateEvidence.push(await this.#event('submission-state-observed', {state: detailsMatch ? 'registered' : 'unresolved',
+          searchStatus: response?.status ?? 'unknown', detailUrl: this.#page.url(), detailsMatch,
+          observed: JSON.stringify(observed)}))
+        if (detailsMatch) {
+          this.#state = 'registered'
+          this.#registeredUrl = this.#page.url()
+          return {state: 'registered', evidence: stateEvidence}
+        }
+      } else {
+        const absent = !navigationError && response?.status === 200 && !response.target && this.#page.url() === searchUrl
+          && await this.#page.getByText('has not been found', {exact: false}).isVisible().catch(() => false)
+        stateEvidence.push(await this.#event('submission-state-observed', {state: absent ? 'absent' : 'unresolved',
+        searchStatus: response?.status ?? 'unknown', searchUrl,
+        navigationError: navigationError instanceof Error ? `${navigationError.name}: ${navigationError.message}` : ''}))
+        if (absent && this.#state === 'not-dispatched' && this.#stats.consumed === 0 && this.#stats.fetchCalls === 0) {
+          return {state: 'not-dispatched', evidence: stateEvidence}
+        }
+      }
+      this.#state = 'uncertain'
+      return {state: 'uncertain', reason: navigationError instanceof Error
+        ? `Read-only surname search did not settle (${navigationError.name})`
+        : 'Registration could not be established from a unique matching detail record', evidence: stateEvidence}
+    } catch {
+      this.#state = 'uncertain'
+      return {state: 'uncertain', reason: 'Submission reconciliation or its evidence could not be persisted', evidence: []}
+    }
   }
 
   /** Seal operations but keep request and environment guards installed until the owner disposes this context. */

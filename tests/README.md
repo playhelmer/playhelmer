@@ -245,3 +245,13 @@ PLAYHELMER_CONTROLLED_ENCORE=replay npx playwright test examples/petclinic/owner
 実モデルの空キャッシュ試行は `passed`、登録1件・期待値5件で revision `80dd218939a1704d53cabcb21ed43d38dd84e47435a8e17899cdb9b3b432986d` を公開した。モデル接続生成1回、API key読取30回、HTTP要求30回。出典 run は `0e84fb68-a4b2-498a-aa38-1ecc0f0ff9b5`。新規 H2 で同一revisionを AI 利用可の設定で再演し、登録1件、期待値5件、接続生成・キー読取・HTTP要求各0回、`encore / verified`、4呼び出し・31操作を確認した。再演 run は `4682ad6e-a010-4fe6-bcd6-b47596dadb5a`。これは今回の実モデル一試行の結果であり、モデル応答の安定性は未評価。
 
 型検査と単体試験14ファイル、差分検査が成功した。固定環境の標準ブラウザーゲートは4 PASS、実モデル専用2 SKIP。固定ブラウザーの対象側回帰では見出し複製が合格、生成関数の障害注入が判定不能、有効な検索結果二件が不合格、tbody欠落が判定不能となった。
+
+## タスク 4.1 の検証
+
+`PetclinicBrowser.reconcileSubmission()` は送信許可を先に失効させ、実行中操作と登録 route handler の収束後にだけ状態を判定する。未消費の送信許可と要求なしを `not-dispatched`、相関する登録応答、または読み取り専用の姓検索後に一意の詳細画面で固定四項目が一致した状態を `registered` とする。送信記録の欠落、転送後の検索該当なし、詳細不一致、ページ喪失は再送可能な状態にせず `uncertain` とする。
+
+固定環境 Node.js 24.22.3、Playwright 1.66.1 / Chromium Headless Shell 161.0.8219.4（rev 1260）、Temurin 17.0.21.1+2、Petclinic `3be767b4d6ebde5e331302c546d31a3e6884737c` を使用した。`npm run check`、`npm run test:unit`（14/14）、通常 `petclinic-browser` 統合が成功。
+
+追加統合ケースは `CLINIC_BROWSER_CASE=before-dispatch-timeout` と `after-transfer-timeout`。前者は実フォームの `locator.click({timeout: 100})` を呼び、テストでボタンを非活性にして送信前にタイムアウトさせる。POST・許可消費・route.fetch は 0、`not-dispatched` と判定。後者は実フォームの `locator.click()` で POST を Petclinic まで転送し、サーバー応答後にテスト用 fault hook が応答を遅延・破棄する。Playwright 操作が期限切れとなった後、同じ Page で読み取り専用姓検索から一意の詳細へ遷移し、四項目を照合して `registered` と判定。POST・許可消費・route.fetch・サーバー応答は各1、ブラウザーへ登録応答は渡していない。同じ実行内の後続 `act` は停止済み run で拒否され、二度目の登録は発生しない。`storage-failure` は `dispatching` 記録失敗で転送を閉じ、読み取り検索で該当なしでも `uncertain` とし、未送信に推測しない。
+
+ブラウザー統合はいずれも `sh spikes/isolated.sh petclinic-browser` の既存ネットワーク名前空間と通信制限で実行した。Chromium の起動時権限には README 前掲の権限付き実行コンテキストを使い、Playwright 設定・引数は変更していない。応答遅延・破棄は送信後の timeout/reconciliation を再現するテスト専用hookであり、本番 target はhookを渡さない。dispatching記録失敗は別ケースで確認した。
