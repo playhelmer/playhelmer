@@ -128,6 +128,8 @@ test('recovers a switched revision and allows a later run to publish from that b
     assert.equal(second.status, 'published')
     assert.notEqual(second.revisionId, first.revisionId)
     assert.equal((await publisher.readActive(key))?.sourceRunId, 'run-2')
+    assert.equal((await publisher.readRevision(key, first.revisionId)).revisionId, first.revisionId)
+    await assert.rejects(publisher.readRevision(key, 'f'.repeat(64)))
   } finally { await rm(root,{recursive:true,force:true}) }
 })
 

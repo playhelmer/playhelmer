@@ -7,7 +7,8 @@
   "scripts": {
     "check": "tsc --noEmit",
     "test": "playwright test",
-    "test:unit": "node --test tests/*.test.ts"
+    "test:unit": "node --test tests/*.test.ts",
+    "export:petclinic": "node examples/petclinic/export-cli.ts"
   },
   "peerDependencies": {
     "@playwright/test": "1.66.1"

@@ -205,18 +205,23 @@ export class ReplayPublisher {
     if (!pointer || typeof pointer !== 'object' || !('revisionId' in pointer) || !safeId(pointer.revisionId)) throw new Error('invalid pointer')
     const directory = path.slice(0, path.lastIndexOf('/'))
     const key = directory.slice(directory.lastIndexOf('/') + 1)
-    const revisionPath = join(directory, 'revisions', `${pointer.revisionId}.json`)
+    return {revisionId: pointer.revisionId, revision: await this.#readRevision(key, pointer.revisionId)}
+  }
+
+  async #readRevision(key: string, revisionId: string): Promise<ReplayRevision> {
+    if (!/^[a-f0-9]{64}$/.test(key) || !/^[a-f0-9]{64}$/.test(revisionId)) throw new Error('invalid revision selector')
+    const revisionPath = join(this.#root, 'replay', key, 'revisions', `${revisionId}.json`)
     const revisionInfo = await lstat(revisionPath)
     if (!revisionInfo.isFile()) throw new Error('revision is not a regular file')
     const revision: unknown = JSON.parse(await readFile(revisionPath, 'utf8'))
-    if (!revision || typeof revision !== 'object' || !('revisionId' in revision) || revision.revisionId !== pointer.revisionId
+    if (!revision || typeof revision !== 'object' || !('revisionId' in revision) || revision.revisionId !== revisionId
       || !('formatVersion' in revision) || revision.formatVersion !== 1 || !('key' in revision) || revision.key !== key) throw new Error('invalid revision')
     const item = revision as ReplayRevision
     if (!safeId(item.sourceRunId) || item.sourceRunId !== item.sourceResult.progress.runId || item.candidateId !== item.candidate.candidateId
       || item.publicationBasis.runId !== item.sourceRunId || item.publicationBasis.candidateId !== item.candidateId
       || digest({key:item.key, baseRevisionId:item.baseRevisionId, candidateId:item.candidateId, runId:item.sourceRunId, basis:item.publicationBasis}) !== item.revisionId
       || !validateReplayCandidate(item.candidate, item.sourceResult).ok) throw new Error('revision provenance or candidate validation failed')
-    return {revisionId: pointer.revisionId, revision: item}
+    return item
   }
 
   async recordNotPublished(runId: string, reason: string): Promise<boolean> {
@@ -230,6 +235,11 @@ export class ReplayPublisher {
     if (!/^[a-f0-9]{64}$/.test(key)) return undefined
     const active = await this.#readActive(join(this.#root, 'replay', key, 'active.json'))
     return active?.revision
+  }
+
+  /** Read one immutable, structurally validated revision by its complete content id. */
+  async readRevision(key: string, revisionId: string): Promise<ReplayRevision> {
+    return this.#readRevision(key, revisionId)
   }
 
   async #finishRecord(basis: PublicationBasis, record: Omit<PublicationRecord, 'runId' | 'resultRecord'>): Promise<PublishOutcome> {

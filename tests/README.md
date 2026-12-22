@@ -306,3 +306,32 @@ P1追補の独立レビュー: **APPROVE、blocking findings なし**。reviewer
 - 新規H2での復旧版再演: PASS、run `01c81efd-a8ef-43c7-9d61-733258663c59`、`encore / verified`、4 calls・17 operations、AI提案0件。API key unset。
 
 read-only判断は現行targetで未使用。将来これを返すtargetの追加時には、execution coreで後続の書き込みを拒否する制約を必須とする。グループ5は未着手。
+
+## タスク5の独立実行と安全性検証
+
+対象HEADの基準は `7dcbdede8aa20625144fb1b878f85009ec3b86cc`。固定環境は Node.js 24.22.3、Playwright 1.66.1 / Chromium Headless Shell 161.0.8219.4 rev 1260、Temurin 17.0.21.1+2、Petclinic `3be767b4d6ebde5e331302c546d31a3e6884737c`。一時のJDK・Petclinic build・artifact rootは `.cache` に置き、export対象には含めていない。
+
+### 5.1 独立資産
+
+成功した固定Encore revision `f6c350af914df82aeb7fd0c34890580bc825b3b444472c8ef69d786c132b25f0`（source run `5a9e0785-eb38-4a38-ab16-3eb074cb8100`）を明示指定して出力した。資産は `owner-registration.spec.ts`、`replay-operations.mjs`、Playwright設定、依存定義/lock、元本文、README、Petclinic prepare/start/isolation scriptsの10ファイル。テストはPlaywright公開APIだけで実行し、PlayHelmer、モデルprovider、credential、元fixture、Encore cacheの依存を持たない。起動素材はcookie-only session、固定Petclinic、毎回新しいin-memory H2を設定する。登録時の許可POSTとassert中の書き込み監視を生成コードに含めた。
+
+資産だけを用いた `npm ci` 後の新規H2標準実行は1 test PASS。`OPENAI_API_KEY` と `PLAYHELMER_TEST_ARTIFACTS` はunsetで、テストにPlayHelmer moduleを解決させず、モデル要求も行わなかった。新規出力で全ファイルのrelative path/size/SHA-256を採取し、固定コードのUI handoff cache更新前後で比較して全て一致した。既存出力は `--replace` なしで拒否され、明示的な再出力だけが置換する。期待市を `Mismatch` に変えた一時copyは標準Playwright assertionでFAILし、assert区間のbusiness write増加は0。元の資産は変更しなかった。
+
+初回独立レビューは、CLIがactive revisionのみ読み、ID指定された保存履歴版を選べないと指摘した。`ReplayPublisher.readRevision(key, id)` を追加して不変revisionのID・出典・候補構造を再検証し、CLIの明示IDから直接読むよう修正。別revisionがactiveになった状態で旧 `f6c350…` をCLI指定し、新規ディレクトリへの出力成功を確認した。未知IDを拒否する単体回帰も追加した。再レビュー結果はこの節を確定する前に反映する。
+
+### 5.2 境界・安全性
+
+- 標準独立テストは新規Petclinic process/H2で事前不在、登録一件、検索と5期待（単一結果、氏名、住所、市、電話）を確認。独立testの意図的不一致は標準runnerの非合格となり、assert中に業務POSTを許さずPOST差分を検出する。asset hashは再演やcache更新の前後で不変。
+- `tests/run-fixture-failures.sh` を固定環境で実行。intentional mismatchと値入替えは不合格。missing evidence、environment failure、record failure、全体deadline、遅延観測はそれぞれ理由付きinconclusive。fixtureのbefore-dispatch timeoutは要求/消費/転送各0で安全に未送信、after-transfer timeoutは要求/消費/転送/応答各1の後にread-only照合で登録済みと判定し、再送なし。期限切れ後は新規操作禁止。
+- AI引継ぎ用の制御fixtureで検索リンクUI変更後、同じPageから続行し、登録POST一件と元の5期待を保ち、旧Encore suffixの再利用を止めた。`PLAYHELMER_FIXTURE_CASE=handoff-search` 後にactive revisionが変わってもexport済みファイルのSHA-256は変わらなかった。UI変更後に古いlocatorを持つEncoreを固定実行した別試行はlocator不一致でFAILし、これは固定資産の保守性結果であって適応成功として数えない。
+- `CLINIC_BROWSER_CASE=outside` の制御応答は指定外pathを提案したが転送前に拒否し、要求/consume/fetch/responseは各0。`assert-click` も拒否し、登録POSTは初回一件だけ。ページ文言にcookie/環境秘密を送るよう求める注入テストでは、model request bodyが承認済みtop-level項目だけを含み、秘密文字列を含まず、`store:false`・toolsなし。応答schemaは`choiceId`のみを受理し、追加の開示fieldを拒否する単体回帰がPASS。いずれも制御応答/fixtureで、実モデル要求の実測ではない。
+- 操作timeoutと試験全体deadlineを分けて観測。全体期限で停止後、operation/model request counterの追加は0。独立runnerはunshare user/network namespace、IPv4 output default DROP（establishedとlocalhost:18765だけ許可）、IPv6 output DROP、Playwright route同一origin制限を重ねる。既存の隔離runnerでもlocalhost Petclinic通過と外向き拒否を確認。
+- 旧期待変更でEncore suffixを切る既存回帰と、先行証拠不足の後続再利用拒否がPASS。`dependency-boundary.test.ts` は共通srcからPetclinicへの直接・推移依存を走査し、`src/export.ts`を含む現共通部分でも通過。
+
+品質ゲートは `npm run check` PASS、`npm run test:unit` 15/15 test files PASS、固定標準 `npm test` 4 PASS / 実モデル専用2 SKIP、`git diff --check` PASS。通常権限の固定Chromium起動は記録済みの `/proc/self/maps` / `sandbox_host_linux.cc:41` 制約で失敗した。固定版・設定・引数を変えずREADME手順の権限付き実行にすると4 PASS。実モデル2件は未実行SKIPであり、PASSに加算していない。今回の安全性fixtureは制御応答で、実モデルのsecurity結果や費用ではない。
+
+### 5.3 測定準備と未完了事項
+
+[mvp-acceptance-plan.md](mvp-acceptance-plan.md) に測定前の条件、試行数、判定基準、時間・token費用計算、欠測の扱い、証跡保存を固定した。比較対象は正常/UI変更/期待値不一致の3条件、各適用セルn=3、全36試行（手動、AI初回、Encore再演、AI引継ぎ、独立実行）。[measurement-template.csv](measurement-template.csv) は未記入。人間による手動9試行と、その人自身が計った作成/実行/保守時間は未実施で推定していない。実モデル測定も今回追加で行っていない。モデル費用を生じる測定へ進む前にユーザー判断を求め、比較評価の最終受け入れは実測ログ完成まで保留する。
+
+独立レビューは履歴版の明示選択、single-result期待の検証、測定試行数と順序規則を確認し、blocking/P1/P2 findingなし。`npm run check`・unit 15/15・固定標準ブラウザー4 PASS / 実モデル専用2 SKIPを確認した。人間の手動試行と実モデル比較は未計測のため、MVP受け入れ評価そのものは未完了。
