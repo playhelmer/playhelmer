@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canReuseOperation, createReplayKey, planReplayCalls, planReplayOperations, ReplayReuseWindow, replayTestPath, type ReplayCallFingerprint, type ReplayOperationFingerprint, type ReplayScope } from '../src/replay-cache.ts'
+import { createReplayCandidate } from '../src/replay.ts'
+import { passingRun } from './fixtures/replay-run.ts'
+import { canReuseOperation, createReplayKey, planReplayCalls, planReplayOperations, ReplayReuseWindow, replayTestPath, resolveReplayLookup, type ReplayCallFingerprint, type ReplayOperationFingerprint, type ReplayScope } from '../src/replay-cache.ts'
 import { closeReplaySuffixForStep } from '../src/petclinic/target.ts'
 
 const scope: ReplayScope = {
@@ -115,4 +117,13 @@ test('operation reuse requires current-run evidence and verified current precond
   assert.equal(canReuseOperation({runId: 'new-run', requiredEvidence: [{runId: 'old-run', id: 'registered'}], currentEvidence, preconditionsVerified: true}), false)
   assert.equal(canReuseOperation({runId: 'new-run', requiredEvidence, currentEvidence, preconditionsVerified: false}), false)
   assert.equal(canReuseOperation({runId: 'new-run', requiredEvidence: [{runId: 'new-run', id: 'missing'}], currentEvidence, preconditionsVerified: true}), false)
+})
+
+test('a complete matching Encore is selected for replay without requiring AI', () => {
+  const created = createReplayCandidate(passingRun().result)
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+  const lookup = {kind:'hit' as const, candidate:created.value, reusablePrefix:2}
+  assert.deepEqual(resolveReplayLookup(lookup, 2, 'disabled'), {kind:'replay',requestsIssued:0})
+  assert.deepEqual(resolveReplayLookup(lookup, 2, 'allowed'), {kind:'replay',requestsIssued:0})
 })

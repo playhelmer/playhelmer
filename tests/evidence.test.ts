@@ -105,3 +105,27 @@ test('rejects a gap in published event numbers', async t => {
     })
   }
 })
+
+test('rejects invalid events before storage and refuses malformed persisted events', async t => {
+  const path = await root(t)
+  const record = value(await RunRecord.create(path, 'invalid'))
+  assert.deepEqual(await record.append({kind:'  '}), {
+    ok:false,error:{kind:'invalid',message:'Invalid event kind'},
+  })
+  const circular: {self?: unknown} = {}
+  circular.self = circular
+  assert.deepEqual(await record.append({kind:'not-json',data:circular as never}), {
+    ok:false,error:{kind:'invalid',message:'Could not serialize event'},
+  })
+  assert.deepEqual(value(await RunRecord.read(path, 'invalid')), [], 'rejected inputs must not allocate event numbers')
+
+  for (const [runId, body, message] of [
+    ['invalid-json','{bad json','Could not read run events'],
+    ['invalid-event','{"kind":" "}\n','Invalid stored event'],
+  ] as const) {
+    const opened = value(await RunRecord.create(path, runId))
+    await writeFile(join(path, 'runs', runId, '000000000001.json'), body)
+    assert.deepEqual(await RunRecord.read(path, runId), {ok:false,error:{kind:'read',message}})
+    assert.equal(opened.runId, runId)
+  }
+})
