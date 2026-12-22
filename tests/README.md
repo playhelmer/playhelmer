@@ -335,3 +335,11 @@ read-only判断は現行targetで未使用。将来これを返すtargetの追�
 [mvp-acceptance-plan.md](mvp-acceptance-plan.md) に測定前の条件、試行数、判定基準、時間・token費用計算、欠測の扱い、証跡保存を固定した。比較対象は正常/UI変更/期待値不一致の3条件、各適用セルn=3、全36試行（手動、AI初回、Encore再演、AI引継ぎ、独立実行）。[measurement-template.csv](measurement-template.csv) は未記入。人間による手動9試行と、その人自身が計った作成/実行/保守時間は未実施で推定していない。実モデル測定も今回追加で行っていない。モデル費用を生じる測定へ進む前にユーザー判断を求め、比較評価の最終受け入れは実測ログ完成まで保留する。
 
 独立レビューは履歴版の明示選択、single-result期待の検証、測定試行数と順序規則を確認し、blocking/P1/P2 findingなし。`npm run check`・unit 15/15・固定標準ブラウザー4 PASS / 実モデル専用2 SKIPを確認した。人間の手動試行と実モデル比較は未計測のため、MVP受け入れ評価そのものは未完了。
+
+### PR #20 P2: 再エクスポート失敗時の旧資産保持
+
+既存資産のstage置換で、新資産配置と旧資産復元がともに失敗した場合、旧資産はbackupに残し、placement/restorationの両エラーとbackupの絶対パスを報告する。finallyのstage cleanupがさらに失敗した場合も、primary errorとcleanup errorをAggregateErrorに保持し、バックアップ場所を含む診断を上書きしない。新資産の配置が確定する前にbackupを削除しない。明示的replaceなし拒否と対象非依存のfilesystem boundaryは維持した。
+
+回帰では、既存出力のbackup移動後にplacement renameを失敗させ、restore renameも失敗させる。旧ファイル内容がbackup内に残り、destinationが存在せず、返却errorにbackup pathが含まれることを確認する。さらにstage cleanupも失敗させ、backup pathとprimary/cleanup両エラーが最終errorに保持されることを確認する。試験終了時には一時root全体を片付ける。
+
+修正後品質ゲートは `npm run check` PASS、`npm run test:unit` 15/15 PASS、固定標準 `npm test` 4 PASS / 実モデル専用2 SKIP。`sh tests/run-fixture-failures.sh` はmismatch、値入替え、証拠欠落、環境失敗、record failure、deadline、observe delayの全7ケースを期待どおり検証。`sh spikes/isolated.sh petclinic-browser` もPASSし、出力ルールはESTABLISHEDとlocalhost Petclinicだけを許可した。実モデル2件はSKIPで、実モデル実測ではない。測定計画5.3は引き続き未完了。

@@ -21,6 +21,7 @@ export type ExportInput = Readonly<{
   replace?: boolean
 }>
 export type ExportResult = Readonly<{ revisionId: string; destination: string; files: readonly string[] }>
+export type ExportFileSystemHooks = Readonly<{ rename?: typeof rename; remove?: typeof rm }>
 
 function validateFiles(files: readonly ExportFile[]): void {
   if (!files.length) throw new Error('Export requires at least one file')
@@ -54,7 +55,7 @@ async function destinationExists(path: string): Promise<boolean> {
 }
 
 /** Writes an explicitly selected, validated immutable Encore as a standalone file set. */
-export async function exportVerifiedEncore(input: ExportInput): Promise<ExportResult> {
+export async function exportVerifiedEncore(input: ExportInput, hooks: ExportFileSystemHooks = {}): Promise<ExportResult> {
   const { revision } = input
   if (!/^[a-f0-9]{64}$/.test(input.expectedRevisionId) || revision.revisionId !== input.expectedRevisionId
     || revision.formatVersion !== 1 || revision.sourceRunId !== revision.sourceResult.progress.runId
@@ -74,25 +75,58 @@ export async function exportVerifiedEncore(input: ExportInput): Promise<ExportRe
 
   const stage = await mkdtemp(join(parent, '.playhelmer-export-'))
   const backup = join(parent, `.playhelmer-export-backup-${randomUUID()}`)
+  const move = hooks.rename ?? rename
+  const remove = hooks.remove ?? rm
   let movedOld = false
+  let installed = false
+  let hasPrimaryError = false
+  let primaryError: unknown
   try {
     for (const file of input.files) await writePrivate(join(stage, ...file.path.replaceAll('\\', '/').split('/')), file.content)
     if (exists) {
-      await rename(destination, backup)
+      await move(destination, backup)
       movedOld = true
     }
-    try { await rename(stage, destination) }
+    try { await move(stage, destination) }
     catch (error) {
-      if (movedOld) await rename(backup, destination)
+      if (movedOld) {
+        try {
+          await move(backup, destination)
+          movedOld = false
+        } catch (restoreError) {
+          throw new Error(`Export placement failed and previous asset restoration failed; backup preserved at ${backup}`, {
+            cause: new AggregateError([error, restoreError], 'Export placement and restoration both failed'),
+          })
+        }
+      }
       throw error
     }
-    if (movedOld) await rm(backup, { recursive: true, force: false })
-    return { revisionId: revision.revisionId, destination, files: input.files.map(file => file.path.replaceAll('\\', '/')) }
-  } finally {
-    await rm(stage, { recursive: true, force: true })
+    installed = true
     if (movedOld) {
-      const backupExists = await lstat(backup).then(() => true, () => false)
-      if (backupExists) await rm(backup, { recursive: true, force: true })
+      try {
+        await remove(backup, { recursive: true, force: false })
+        movedOld = false
+      } catch (error) {
+        throw new Error(`New export is installed but previous asset backup could not be removed; backup retained at ${backup}`, {cause: error})
+      }
+    }
+    return { revisionId: revision.revisionId, destination, files: input.files.map(file => file.path.replaceAll('\\', '/')) }
+  } catch (error) {
+    hasPrimaryError = true
+    primaryError = error
+    throw error
+  } finally {
+    try {
+      await remove(stage, { recursive: true, force: true })
+    } catch (cleanupError) {
+      const state = installed ? 'Export installation succeeded' : 'Export installation did not succeed'
+      if (hasPrimaryError) {
+        const primaryMessage = primaryError instanceof Error ? primaryError.message : String(primaryError)
+        throw new Error(`${primaryMessage}; staging cleanup also failed at ${stage}`, {
+          cause: new AggregateError([primaryError, cleanupError], `${state}; primary failure and cleanup failure`),
+        })
+      }
+      throw new Error(`${state}; staging cleanup failed and stage was retained at ${stage}`, {cause: cleanupError})
     }
   }
 }
