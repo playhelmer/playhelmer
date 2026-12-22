@@ -6,7 +6,13 @@ import type { RunResult } from './domain.ts'
 import { RunAgent } from './agent.ts'
 import { LogicalRunRecord, RunRecord } from './evidence.ts'
 
-/** 対象が既存 Page と同一 run の記録を使うための接続。 */
+/**
+ * Playwright fixture に対象実装を接続する設定。
+ *
+ * `createTarget` は fixture が用意した空の専用 Page と新規 run 記録を使うこと。
+ * `artifactRoot` には run の証跡と replay cache が保存される。MVP の fixture は
+ * Chromium、Service Worker 無効、認証状態なしの Page のみを受け付ける。
+ */
 export type AgentSetup = {
   artifactRoot: string
   durationMs?: number
@@ -22,7 +28,10 @@ export type AgentSetup = {
   }>
 }
 
-/** Fixture boundary stays generic: environment violations override coverage and otherwise delegate to the supplied target. */
+/**
+ * 環境違反が確認された run の coverage を不完全として扱う対象ラッパーを作る。
+ * 操作と復旧は委譲する。呼び出し側は fixture 終了まで violation 検査を有効に保つこと。
+ */
 export function withEnvironmentGuard(target: ExecutionTarget, violation: () => string | undefined): ExecutionTarget {
   return {
     prepareCall: (source, progress) => target.prepareCall(source, progress),
@@ -40,6 +49,7 @@ export function withEnvironmentGuard(target: ExecutionTarget, violation: () => s
 
 type Fixtures = {agent: RunAgent; agentSetup: AgentSetup | undefined}
 
+/** Playwright Test の `agent` fixture と Playwright の `expect` を提供する MVP fixture。 */
 export const test = base.extend<Fixtures>({
   agentSetup: [undefined, {option: true}],
   agent: async ({page, agentSetup, serviceWorkers, browserName}, use, testInfo) => {
