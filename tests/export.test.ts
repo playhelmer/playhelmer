@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createReplayCandidate } from '../src/replay.ts'
 import { exportVerifiedEncore } from '../src/export.ts'
+import { exportPetclinicEncore } from '../src/petclinic/export.ts'
+import type { ReplayPublicationScope } from '../src/replay-publisher.ts'
 import { passingRun } from './fixtures/replay-run.ts'
 
 function eligibleRevision() {
@@ -12,7 +14,13 @@ function eligibleRevision() {
   const candidate = createReplayCandidate(result)
   assert.equal(candidate.ok, true)
   if (!candidate.ok) throw Error(JSON.stringify(candidate))
-  return {formatVersion: 1 as const, revisionId: 'a'.repeat(64), sourceRunId: result.progress.runId,
+  const scope: ReplayPublicationScope = {tenant:'clinic-demo',project:'chromium',specPath:'owner.spec.ts',testPath:['owners'],
+    environmentProfile:'local-h2-v1',formatVersion:1,targetVersion:'petclinic-v1'}
+  const evidence = result.progress.calls[0]!.steps[0]!.operations[0]!.evidence[0]!
+  return {formatVersion: 1 as const, key:'export-test-key', revisionId: 'a'.repeat(64), baseRevisionId:null,
+    sourceRunId: result.progress.runId, publicationBasis:{testId:'owner-test',retry:0,playwrightStatus:'passed' as const,
+      expectedStatus:'passed' as const,playhelmerVerdict:'passed' as const,runId:result.progress.runId,
+      candidateId:candidate.value.candidateId,playhelmerEvidence:evidence}, scope,
     candidateId: candidate.value.candidateId, candidate: candidate.value, sourceResult: result}
 }
 
@@ -45,6 +53,16 @@ test('export refuses a revision whose structural source candidate has been alter
     const altered = {...revision, candidate: {...revision.candidate, code: revision.candidate.code + 'process.exit(1)\n'}}
     await assert.rejects(exportVerifiedEncore({revision: altered, expectedRevisionId: altered.revisionId,
       destination: join(root, 'export'), files: [{path: 'test.spec.ts', content: 'test'}]}), /structural validation/)
+  } finally { await rm(root, {recursive: true, force: true}) }
+})
+
+test('Petclinic export rejects an Encore that does not preserve the required owner inputs', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'playhelmer-petclinic-export-invalid-'))
+  const revision = eligibleRevision()
+  try {
+    await assert.rejects(exportPetclinicEncore({revision, expectedRevisionId: revision.revisionId,
+      destination: join(root, 'export'), repositoryRoot: root}), /exactly one firstName input/)
+    assert.deepEqual(await readdir(root), [], 'invalid Encore must be rejected before creating any export files')
   } finally { await rm(root, {recursive: true, force: true}) }
 })
 
