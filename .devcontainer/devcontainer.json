@@ -1,0 +1,21 @@
+{
+  "name": "PlayHelmer MVP evaluation",
+  "build": { "dockerfile": "Dockerfile", "context": ".." },
+  "remoteUser": "vscode",
+  "updateRemoteUserUID": true,
+  "postCreateCommand": "npm ci && npx playwright install --only-shell chromium",
+  "remoteEnv": {
+    "PETCLINIC_JAR": "${containerWorkspaceFolder}/.local/petclinic/target/spring-petclinic-4.0.0-SNAPSHOT.jar"
+  },
+  "forwardPorts": [18765, 18766],
+  "portsAttributes": {
+    "18765": { "label": "Petclinic (automated fixture)", "onAutoForward": "silent" },
+    "18766": { "label": "Petclinic (manual evaluation)", "onAutoForward": "notify" }
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": ["ms-vscode.vscode-typescript-next", "vscjava.vscode-java-pack"],
+      "settings": { "java.jdt.ls.java.home": "/opt/java/openjdk" }
+    }
+  }
+}

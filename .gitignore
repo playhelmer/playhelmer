@@ -3,3 +3,6 @@ test-results/
 playwright-report/
 .playhelmer/
 test-network-*/
+.local/
+.env
+.env.*
