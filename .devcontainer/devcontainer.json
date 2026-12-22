@@ -1,0 +1,17 @@
+{
+  "name": "PlayHelmer MVP evaluation",
+  "build": { "dockerfile": "Dockerfile" },
+  "remoteUser": "vscode",
+  "updateRemoteUserUID": true,
+  "postCreateCommand": "npm ci && npx playwright install --only-shell chromium",
+  "forwardPorts": [18765],
+  "portsAttributes": {
+    "18765": { "label": "Spring Petclinic (local H2)", "onAutoForward": "notify" }
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": ["ms-vscode.vscode-typescript-next", "vscjava.vscode-java-pack"],
+      "settings": { "java.jdt.ls.java.home": "/opt/java/openjdk" }
+    }
+  }
+}
