@@ -13,8 +13,10 @@ type StepEntry = Omit<Mutable<StepProgress>, 'operations' | 'postconditions' | '
 }
 type CallEntry = Omit<Mutable<CallProgress>, 'steps'> & { steps: StepEntry[] }
 
+/** 実行が停止・不正な状態遷移により継続できないことを示す内部エラー。 */
 export class RunExecutionError extends Error {}
 
+/** 対象境界を駆動し、順序・状態遷移・run 内証拠参照を強制する共通実行器。 */
 export class RunExecution {
   readonly #runId: string
   readonly #target: ExecutionTarget

@@ -5,7 +5,12 @@ import { RunExecution, RunExecutionError } from './execution.ts'
 
 type RecordWriter = {append(event: RunEvent): Promise<EvidenceResult<EvidenceRef>>; verifyEvidence(refs: readonly LogicalRef[]): Promise<boolean>}
 
-/** 一つの試験について実行結果と永続化の成否を集約する。 */
+/**
+ * 一つの試験の自然言語呼び出し、対象実行、期限、証跡永続化を束ねる。
+ * 通常は `src/fixture.ts` の Playwright fixture から利用する。呼び出しは順番に await し、
+ * fixture 終了時に `finish()` を呼ぶこと。期限超過や必要な証跡の保存・検証失敗は、
+ * 確定した不一致がない限り `inconclusive` となる。
+ */
 export class RunAgent {
   readonly #execution: RunExecution
   readonly #record: RecordWriter
@@ -98,9 +103,12 @@ export class RunAgent {
     if (this.#failedRecord) throw new RunExecutionError('Could not persist run progress')
   }
 
+  /** 自然言語の操作指示を現在の run に追加して実行する。完了まで待機すること。 */
   act(text: string) { return this.#call('act', text) }
+  /** 自然言語の期待を現在の run に追加して評価する。実装は assert 中の write 操作を拒否する。 */
   assert(text: string) { return this.#call('assert', text) }
 
+  /** 対象を停止・収束させ、coverage と必要証跡を評価して結果を一度だけ確定する。 */
   async finish(): Promise<RunResult> {
     if (!this.#finished) {
       this.deadlineReached()

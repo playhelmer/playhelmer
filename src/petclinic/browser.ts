@@ -27,6 +27,7 @@ const fields = ['firstName', 'lastName', 'address', 'city', 'telephone'] as cons
 const labels: Record<Field, string> = {firstName: 'First Name', lastName: 'Last Name', address: 'Address', city: 'City', telephone: 'Telephone'}
 const detailLabels: Record<Detail, string> = {name: 'Name', address: 'Address', city: 'City', telephone: 'Telephone'}
 const normal = (value: string) => value.replace(/\s+/gu, ' ').trim()
+/** Petclinic target が許可する同一 origin の読み取り URL かを判定する。 */
 export function allowedReadUrl(origin: string, candidate: string): boolean {
   try {
     const base = new URL(origin)
@@ -40,6 +41,7 @@ export function allowedReadUrl(origin: string, candidate: string): boolean {
       || /^\/(?:resources|webjars)\/[a-zA-Z0-9._/-]+$/.test(url.pathname))
   } catch { return false }
 }
+/** 登録 POST の body が入力値五項目と一対一で一致する場合だけ true を返す。 */
 export function validRegistration(body: string, input: OwnerInput): boolean {
   const fields = new URLSearchParams(body)
   const expected = Object.entries(input)

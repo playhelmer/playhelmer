@@ -187,7 +187,14 @@ export type RunResult = Readonly<{
 
 type Awaitable<T> = T | Promise<T>
 
-/** 共通実行に必要な対象の境界。本文の意味と証拠の妥当性は対象が検証する。 */
+/**
+ * 共通実行が対象固有の解釈・操作・証拠検証を委譲する内部境界。
+ * `prepareCall` は本文由来の契約を返し、`nextOperation` は契約に沿う次の操作を選ぶ責任を持つ。
+ * 共通実行は操作 ID、assert 中の write、証拠参照の run 所有、step 完了を検証するが、
+ * 一般的な対象の操作と個別 postcondition の意味対応までは検証しない。
+ * `execute` の成功は run に属する証拠で裏付け、書き込み結果が不明な場合は `uncertain` を返す。
+ * この interface は Petclinic 実装を支える現行内部契約で、第三者向け拡張 API として確定していない。
+ */
 export interface ExecutionTarget {
   prepareCall(source: CallSource, progress: RunProgress): Awaitable<Result<RunContract, Stop>>
   nextOperation(step: StepProgress, progress: RunProgress): Awaitable<Result<Operation | null, Stop>>

@@ -113,7 +113,12 @@ function renderReadme(revision: ReplayRevision): string {
     + `This export is fixed until an explicit re-export replaces it. Revision ${revision.revisionId} was exported from a structurally validated Encore with a successful source run. A separate successful standard-code replay of this export has not yet been confirmed; record that result separately after the clean-environment run. See \`scenario.md\` for the original calls.\n`
 }
 
-/** Petclinic owns scenario interpretation and the portable app setup; shared export I/O stays target-neutral. */
+/**
+ * 検証済み Petclinic Encore revision を標準 Playwright 資産へ出力する。
+ * `expectedRevisionId` は渡された revision と一致する必要がある。既存 destination は
+ * `replace` が true の場合のみ置換し、失敗時には既存資産を保持する。
+ * 出力は現行の Petclinic owner-registration シナリオ専用で、未対応シナリオを汎用 export しない。
+ */
 export async function exportPetclinicEncore(input: Readonly<{
   revision: ReplayRevision
   expectedRevisionId: string
