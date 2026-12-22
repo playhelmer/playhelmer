@@ -18,13 +18,13 @@ if [[ -f "$pid_file" ]] && kill -0 "$(cat "$pid_file")" 2>/dev/null; then
 fi
 
 mkdir -p "$run_dir"
-nohup java -jar "$jar" --server.port=18765 --server.servlet.session.tracking-modes=cookie \
+nohup java -jar "$jar" --server.address=0.0.0.0 --server.port=18766 --server.servlet.session.tracking-modes=cookie \
   >"$log_file" 2>&1 </dev/null &
 pid="$!"
 echo "$pid" > "$pid_file"
 for _ in {1..90}; do
-  if curl -fsS http://127.0.0.1:18765/ >/dev/null; then
-    echo "Petclinic 起動完了: http://127.0.0.1:18765/ (log: $log_file)"
+  if curl -fsS http://127.0.0.1:18766/ >/dev/null; then
+    echo "手動試験用Petclinic起動完了: http://127.0.0.1:18766/ (log: $log_file)"
     exit 0
   fi
   if ! kill -0 "$pid" 2>/dev/null; then

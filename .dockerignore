@@ -1,0 +1,8 @@
+.git
+.local
+.playhelmer
+node_modules
+playwright-report
+test-results
+test-network-*
+**/.DS_Store

@@ -25,7 +25,7 @@ scripts/petclinic-init.sh
 scripts/petclinic-start.sh
 ```
 
-ホスト側ブラウザーで `http://localhost:18765/` を開き、手動試験を行えます。ポート18765は Dev Container から転送されます。Petclinic は英語表示、Cookie限定のセッション追跡で起動し、各新規プロセスが新しい in-memory H2 を持ちます。初期状態へ戻すときは次を実行します。
+手動試験用Petclinicは `http://localhost:18766/` で開けます。Dev Containerから18766を転送します。18765は既存fixtureが使うポートで、`PETCLINIC_JAR` は初期化後の固定JARを指すよう設定済みです。Playwright fixtureは各テスト中に18765でPetclinicを起動し、終了時にfixture自身が停止します。手動用サーバーは18766で別に動くため、fixture試験と競合しません。手動試験用Petclinicも英語・Cookie限定で起動し、新規プロセスごとに新しいin-memory H2を持ちます。手動条件を初期化するときは次を実行します。
 
 ```sh
 scripts/petclinic-reset.sh
@@ -42,7 +42,7 @@ npm run check
 sh spikes/isolated.sh runner --grep 'standard Chromium' --trace on
 ```
 
-隔離スクリプトは失敗時に試験を中止します。名前空間や iptables が使えない場合、隔離を外して同じ試験を実行しないでください。
+`isolated.sh runner` は後続引数をPlaywright CLIへ渡します。隔離スクリプトは失敗時に試験を中止します。Dockerのseccomp/user namespace設定によっては、入れ子のuser/network namespaceが許可されないことがあります。その場合に `SYS_ADMIN` の追加、seccomp無効化、隔離を外した試験実行は行わないでください。安全な環境受け入れ確認は[チェックリスト](devcontainer-environment-acceptance.ja.md)に従います。
 
 ## 4. レポート、ブラウザー証跡、Encoreを見る
 

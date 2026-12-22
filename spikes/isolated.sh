@@ -5,7 +5,7 @@ export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-pla
 case "${1:-spike}" in
   spike) set -- spikes/network.ts ;;
   petclinic-browser) set -- tests/petclinic-browser.integration.ts ;;
-  runner) set -- node_modules/@playwright/test/cli.js test ;;
+  runner) shift; set -- node_modules/@playwright/test/cli.js test "$@" ;;
   runner-case) set -- node_modules/@playwright/test/cli.js test examples/petclinic/owner-registration.spec.ts --reporter=json ;;
   *) exit 2 ;;
 esac
