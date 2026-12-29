@@ -24,10 +24,10 @@ CloudのNode：24.22.3。Docker：29.9.2、rootless、Linux amd64。GCPのDocker
 
 ## 未検証事項
 
-- Docker 29.10.2の既定JSON・完全な候補JSONは固定タグ `docker-v29.10.2` のソースから作成済み。GCPバイナリのGitCommitとの一致確認とDockerによる候補読込は未実施。
+- Docker 29.10.2の既定JSON・完全な候補JSONは固定タグ `docker-v29.10.2` のソースから作成済み。最新のユーザー報告ではGCPでprepareが成功し、既定・候補の期待SHA256一致を確認。Dockerによる候補読込・実行は未実施。
 - 対象SeccompパッケージのGoローダーによる追加確認は、Cloudの `go` コマンドが `go mod` を提供せず未実施。今回の検証ツールにGo依存はない。
 - Cloudには再利用するDockerイメージがなく、対象版も異なるため、コンテナ実起動・AppArmor enforce・Chromium起動・実効サンドボックス・実通信遮断は未実施。
-- GCPでの追加試験は一切行っていない。先行GCP報告のネットワーク隔離成功と、今回の候補検証を混同しない。
+- CodexからGCPへの実行は行っていない。ユーザーによるGCP再検証ではprepareは成功したが、SecurityOptions判定の不備でコンテナ作成前に停止した。先行GCP報告のネットワーク隔離成功と今回の候補検証を混同しない。
 - GCPホストのNode.js 24準備状況、rendererのnamespace等を非rootで読めるかは未確認。証拠取得不能は合格にしない。
 - 追加7ルールの十分性・厳密な最小性、rev 1260の内部実装との一致、AppArmorが次の拒否原因になるかは未確認。
 - Petclinic、既存経路・独立出力統合、再ビルド、再現性、正式5.3：フェーズ1の対象外。
@@ -35,3 +35,24 @@ CloudのNode：24.22.3。Docker：29.9.2、rootless、Linux amd64。GCPのDocker
 ## 完了主張の確認
 
 `kiro-verify-completion` の基準で、Node移植と静的・単体チェックは確認済み。**GCPでの成立性は `MANUAL_VERIFY_REQUIRED`**。Engine GitCommitが固定ソースと一致しない場合は起動前に停止する。ユーザーの実環境結果を受け取るまでフェーズ2へ進まない。ホスト設定、AppArmor、PR、マージ、実モデル接続は変更・実行していない。
+
+## GCP報告に基づくSecurityOptions回帰修正
+
+対象HEAD：a927b199c595e62433f4201b741cb88b50115650。ユーザーが報告した実測値は次のとおり。
+
+```json
+["name=apparmor,profile=default","name=seccomp,profile=builtin","name=cgroupns"]
+```
+
+GCPでのprepareは成功し、既定・候補SHA256も一致。しかし起動前チェックがAppArmor情報を完全一致で判定していたため、baseline exit=1で停止。Baseline・Candidateのコンテナ実行はどちらも未実施。
+
+修正はホスト側の事前チェックだけ。AppArmor情報が単独で、既存の `name=apparmor` または実測の `name=apparmor,profile=default` に一致する場合を許可する。組込Seccompの要求は維持。コンテナ作成後のdocker-default検査、実行時のdocker-default (enforce)検査、隔離オプションは未変更。
+
+回帰試験は修正前に実測値のBaseline・Candidateの2件で失敗を再現。修正後はNode試験26件が成功。AppArmor未検出・想定外／unconfinedプロファイル・類似名・競合する情報、Seccomp未検出・非組込設定では、version/info以外のDocker操作がなく、コンテナも出力ディレクトリも作成されないことを確認した。全mjs構文チェック、npm run check、git diff --checkも成功。
+
+Seccompの追加7ルールとファイルは変更していない。再計算値：
+
+- 既定：6416b47770785a41ac59073cdc77d9fe98517df2799dc83ef207e622de3053f6
+- 候補：4dc81c0d5fd1e5fa16309c06877b5742d1dbff6f74f142966d017e502ad39af0
+
+Cloudでの回帰試験はDocker mockを使用。修正版のGCP実行成功を示すものではない。フェーズ2、ホスト設定変更、PR更新・マージ、実モデル接続は行っていない。

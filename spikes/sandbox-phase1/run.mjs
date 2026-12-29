@@ -51,7 +51,10 @@ export function run(args, call = docker) {
   generate(raw, manifest.provenance, engine);
   verify(raw, candidate, manifest);
   const security = JSON.parse(call(['info', '--format', '{{json .SecurityOptions}}']).stdout);
-  assert(security.includes('name=apparmor') && security.includes('name=seccomp,profile=builtin'),
+  const apparmor = Array.isArray(security)
+    ? security.filter(entry => typeof entry === 'string' && entry.split(',')[0] === 'name=apparmor') : [];
+  assert(apparmor.length === 1 && ['name=apparmor', 'name=apparmor,profile=default'].includes(apparmor[0])
+    && security.includes('name=seccomp,profile=builtin'),
     'Expected AppArmor and built-in default Seccomp; inspect daemon prerequisites without changing them');
   assert(isIPv4(args['host-ip']), 'Supply the VM NIC IPv4 address');
   const octets = args['host-ip'].split('.').map(Number);

@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HERE, run, prepare } from './run.mjs';
 import { generate, encode, digest } from './policy.mjs';
-function exercise({ stateStatus = 'exited', isolation = 'none', smokeResult = 'PASS', startCode = 0, timeout = false } = {}) {
+const gcpSecurity = ['name=apparmor,profile=default', 'name=seccomp,profile=builtin', 'name=cgroupns'];
+function exercise({ security = ['name=apparmor', 'name=seccomp,profile=builtin'], rejectBeforeCreate = false, policy = 'candidate', stateStatus = 'exited', isolation = 'none', smokeResult = 'PASS', startCode = 0, timeout = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'phase1-node-test-'));
   try {
     const deps = join(root, 'deps'), browsers = join(root, 'browsers'), bundle = join(root, 'bundle');
@@ -26,7 +27,7 @@ function exercise({ stateStatus = 'exited', isolation = 'none', smokeResult = 'P
       calls.push(args);
       let data = '';
       if (args[0] === 'version') data = encode(engine);
-      else if (args[0] === 'info') data = encode(['name=apparmor', 'name=seccomp,profile=builtin']);
+      else if (args[0] === 'info') data = encode(security);
       else if (args[0] === 'image') data = encode([{ Id: 'sha256:fixture', Architecture: 'amd64', Os: 'linux' }]);
       else if (args[0] === 'create') data = 'owned-container';
       else if (args[0] === 'start') {
@@ -45,8 +46,15 @@ function exercise({ stateStatus = 'exited', isolation = 'none', smokeResult = 'P
       return { status: 0, stdout: data, stderr: '' };
     }
     let error;
-    try { run({ bundle, deps, browsers, image: 'image', 'host-ip': '10.10.0.2', out: join(root, 'out'), policy: 'candidate' }, call); }
+    try { run({ bundle, deps, browsers, image: 'image', 'host-ip': '10.10.0.2', out: join(root, 'out'), policy }, call); }
     catch (e) { error = e; }
+    if (rejectBeforeCreate) {
+      assert(error, 'Invalid security prerequisites must fail');
+      assert.match(error.message, /Expected AppArmor and built-in default Seccomp/);
+      assert.deepEqual(calls.map(c => c[0]), ['version', 'info']);
+      assert(!existsSync(join(root, 'out')), 'No evidence directory or container may be created');
+      return error;
+    }
     assert.deepEqual(calls.at(-1), ['rm', '-f', 'owned-container']);
     const create = calls.find(c => c[0] === 'create');
     for (const arg of ['--network=none', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--entrypoint=/usr/bin/env', '-i']) assert(create.includes(arg));
@@ -73,3 +81,22 @@ test('prepare writes exact pinned candidate and preserves baseline', () => {
     assert.throws(() => prepare(args, () => ({ stdout: encode({ Version: '29.9.2' }) })));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+for (const policy of ['baseline', 'candidate']) {
+  test('GCP measured SecurityOptions accepted for ' + policy, () => {
+    assert.equal(exercise({ security: gcpSecurity, policy }), undefined);
+  });
+}
+for (const [name, security] of [
+  ['AppArmor missing', ['name=seccomp,profile=builtin']],
+  ['unexpected AppArmor profile', ['name=apparmor,profile=custom', 'name=seccomp,profile=builtin']],
+  ['unconfined AppArmor profile', ['name=apparmor,profile=unconfined', 'name=seccomp,profile=builtin']],
+  ['AppArmor lookalike', ['name=apparmor-disabled', 'name=seccomp,profile=builtin']],
+  ['conflicting AppArmor entries', [...gcpSecurity, 'name=apparmor,profile=custom']],
+  ['Seccomp missing', ['name=apparmor,profile=default']],
+  ['non-builtin Seccomp', ['name=apparmor,profile=default', 'name=seccomp,profile=custom']],
+]) {
+  test(name + ' rejected before container creation', () => {
+    exercise({ security, rejectBeforeCreate: true });
+  });
+}
