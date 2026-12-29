@@ -40,7 +40,7 @@ Chromium実装の参考：
 `run.mjs run` は既存のローカルイメージIDに固定し、新しいコンテナを作成・実行後に削除する。イメージのpull/build、開発コンテナの変更、Docker daemon設定変更は行わない。
 
 - `--network none --cap-drop ALL --security-opt no-new-privileges --user vscode --read-only`
-- 専用Seccomp。AppArmorは変更せず `docker-default (enforce)` を要求する。
+- 専用Seccomp。作成時に既存の `--security-opt apparmor=docker-default` を明示要求する。ホストの設定変更や新規プロファイル登録は行わず、実行開始時に `docker-default (enforce)` を要求する。
 - `/tmp` は512MiBのtmpfs、専用 `/dev/shm` は256MiB。host IPC/PIDを使わない。
 - `--init --pids-limit 256 --memory 2g --cpus 2`。リソース不足は環境障害として記録する。
 - 読取専用bindは診断ディレクトリ、準備済みnode_modules、ブラウザーキャッシュの3つだけ。リポジトリ全体、HOME、Dockerソケット、ホストnamespace、認証ファイルを渡さない。
@@ -116,7 +116,11 @@ node spikes/sandbox-phase1/run.mjs run \
   --host-ip 10.10.0.2 --out "$HOME/playhelmer-phase1-candidate-run"
 ```
 
-`stdout.log` に構造化結果、`stderr.log` にPlaywrightの実起動引数と起動ログ、`container.json` に限定したDocker設定、`state.json` に終了状態を保存する。正常時もコンテナを削除する。cleanupエラーを表示した場合は、その診断用コンテナIDだけを確認して削除する。タイムアウトやdaemon切断時は残存コンテナの有無も確認する。
+`configuration-checks.json` に作成時の各条件・期待値・実測値・成否を保存する。作成直後の `AppArmorProfile` は空欄またはdocker-defaultを許可するが、空欄を適用済みの証拠にしない。明示したAppArmor設定要求がない場合や、想定外のプロファイルが報告された場合は起動せず停止する。
+
+実行開始直後、名前空間・Chromium試験に入る前に `/proc/self/attr/current` を読む。docker-default (enforce)でない場合や読めない場合は即時停止する。既存のスモーク内AppArmor・最小権限検査も維持する。
+
+`stdout.log` に構造化結果、`stderr.log` にPlaywrightの実起動引数と起動ログ、`container.json` に限定したDocker設定、`state.json` に終了状態を保存する。`container.json` のAppArmor情報は作成時スナップショットであり、runtimeConfirmed:falseは適用失敗を意味せず、実行時の証拠はstdout.logのstartup-apparmor-enforcingで確認する。SecurityOptの生データやSeccomp JSON全体、イメージEnvは記録しない。正常時もコンテナを削除する。cleanupエラーを表示した場合は、その診断用コンテナIDだけを確認して削除する。タイムアウトやdaemon切断時は残存コンテナの有無も確認する。
 
 失敗した場合はポリシーを拡張せず、結果と対応時刻の既存カーネルログを調査する。既に閲覧権限のある方法で `journalctl -k` を使い、AppArmor/監査の記録を確認する。ログ不在を許可の証明としない。strace実行下だけの結果を通常起動成功とは扱わない。
 

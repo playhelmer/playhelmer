@@ -56,3 +56,18 @@ Seccompの追加7ルールとファイルは変更していない。再計算値
 - 候補：4dc81c0d5fd1e5fa16309c06877b5742d1dbff6f74f142966d017e502ad39af0
 
 Cloudでの回帰試験はDocker mockを使用。修正版のGCP実行成功を示すものではない。フェーズ2、ホスト設定変更、PR更新・マージ、実モデル接続は行っていない。
+
+## 作成時AppArmorメタデータと実行時適用の分離
+
+対象HEAD：1c07dda9cd6b50221c4f95517fe59b92666afeaf。ユーザーはGCPでNode試験26件とSecurityOptions事前チェックの通過を確認。その後、Baselineは作成直後の構成検査でexit=1。診断コンテナの状態はcreated、network=none、networks=[none]、privileged=false、capAdd=null、capDrop=[ALL]、readOnly=true、user=vscode、pidMode空欄、ipcMode=private、AppArmorProfile空欄。NNPと指定Seccomp、3件の読取専用bindは存在した。診断コンテナは起動せず削除し、終了値0だったとの報告。
+
+修正内容：
+
+- createで既存のapparmor=docker-defaultを明示。作成時はこの設定要求と、空欄またはdocker-defaultのメタデータを検査。空欄は適用済みと扱わない。
+- スモーク開始直後に/proc/self/attr/currentを読み、docker-default (enforce)確認前には名前空間検査・Chromiumモジュール読込や起動をしない。既存のAppArmor検査と最小権限確認も保持。
+- 起動前の構成検査はconfiguration-checks.jsonに条件名・期待値・実測値・成否を個別保存。不一致ではstartせず、所有するコンテナを削除。
+- inspectのSecurityOpt生データは保存せず設定要求の有無だけを記録。Seccomp JSONやEnvの秘密をログに出さないことをsentinelで検証。
+
+Cloud回帰試験：GCPと同じcreated時の空欄を既定mockへ反映。修正前に失敗を確認し、修正後のNode試験42件が成功。AppArmor要求の欠落・無効化・想定外、作成時の不正プロファイル、実行時の空欄・unconfined・complain・読取失敗を拒否する試験を追加。実行時検査の失敗をexit=0/result=PASSで隠しても拒否する。全mjs構文チェック、npm run check、差分チェックも成功。
+
+Seccompの既定・候補JSON、追加7ルール、両SHA256は前回から不変。network none、Capability全削除、NNP、非root、read-only、マウント条件も維持。Cloudの成功はモックによる回帰試験の結果であり、修正版のGCP起動・実効サンドボックス成功は未確認。ホスト設定変更、AppArmorプロファイル登録、フェーズ2、PR更新・マージ、実モデル接続は行っていない。

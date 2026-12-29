@@ -9,6 +9,7 @@ import { parseArgs } from 'node:util';
 import { isIPv4 } from 'node:net';
 import { release } from 'node:os';
 import { additions, digest, encode, generate, verify, policyDiff } from './policy.mjs';
+import { createdConfigurationChecks, securityOptionSummary } from './isolation.mjs';
 export const HERE = dirname(fileURLToPath(import.meta.url));
 const jsonFile = path => JSON.parse(readFileSync(path, 'utf8'));
 const writeJSON = (path, value) => writeFileSync(path, encode(value));
@@ -68,7 +69,7 @@ export function run(args, call = docker) {
   const out = freshDir(args.out), policy = join(bundle, args.policy === 'baseline' ? 'baseline.json' : 'candidate.json');
   const binds = [[HERE, '/opt/smoke'], [deps, '/opt/deps'], [browsers, '/opt/browsers']];
   const command = ['create', '--pull=never', '--network=none', '--cap-drop=ALL',
-    '--security-opt=no-new-privileges', '--security-opt=seccomp=' + policy, '--user=vscode',
+    '--security-opt=no-new-privileges', '--security-opt=apparmor=docker-default', '--security-opt=seccomp=' + policy, '--user=vscode',
     '--read-only', '--init', '--pids-limit=256', '--memory=2g', '--cpus=2',
     '--tmpfs=/tmp:rw,nosuid,nodev,mode=1777,size=512m', '--shm-size=256m',
     '--workdir=/tmp', '--entrypoint=/usr/bin/env'];
@@ -79,31 +80,25 @@ export function run(args, call = docker) {
   let cid;
   try {
     cid = call(command).stdout.trim();
-    const info = JSON.parse(call(['inspect', cid]).stdout)[0], hc = info.HostConfig;
-    const mountedBinds = info.Mounts.filter(m => m.Type === 'bind');
-    const unexpected = info.Mounts.filter(m => m.Type !== 'bind'
-      && !(m.Type === 'tmpfs' && ['/tmp', '/dev/shm'].includes(m.Destination)));
-    assert(hc.NetworkMode === 'none' && !hc.Privileged && !hc.CapAdd?.length
-      && JSON.stringify(hc.CapDrop.map(x => x.toUpperCase())) === '["ALL"]' && hc.ReadonlyRootfs
-      && info.Config.User === 'vscode' && hc.PidMode !== 'host' && hc.IpcMode !== 'host'
-      && info.AppArmorProfile === 'docker-default'
-      && hc.SecurityOpt.some(x => x.split('=')[0] === 'no-new-privileges')
-      && JSON.stringify(Object.keys(info.NetworkSettings.Networks)) === '["none"]'
-      && mountedBinds.length === 3 && unexpected.length === 0
-      && mountedBinds.every(m => !m.RW && binds.some(([src, dst]) => m.Source === src && m.Destination === dst))
-      && binds.every(([src, dst]) => mountedBinds.some(m => m.Source === src && m.Destination === dst)),
-    'Container isolation settings do not match acceptance conditions');
+    const info = JSON.parse(call(['inspect', cid]).stdout)[0], hc = info.HostConfig ?? {};
+    const mountedBinds = (info.Mounts ?? []).filter(m => m.Type === 'bind');
+    const checks = createdConfigurationChecks(info, binds);
+    writeJSON(join(out, 'configuration-checks.json'), { stage: 'created',
+      apparmorRuntimeConfirmed: false, checks });
+    const failures = checks.filter(c => !c.passed);
+    assert(failures.length === 0, 'Container isolation settings do not match acceptance conditions: '
+      + failures.map(c => c.name).join(', ') + '; see configuration-checks.json for expected/actual');
     const sysctls = {};
     for (const key of ['kernel/unprivileged_userns_clone', 'kernel/apparmor_restrict_unprivileged_userns', 'user/max_user_namespaces']) {
       try { sysctls[key] = readFileSync('/proc/sys/' + key, 'utf8').trim(); }
       catch (error) { sysctls[key] = { unavailable: error.code }; }
     }
-    writeJSON(join(out, 'container.json'), { id: cid, image: image.Id, kernel: release(), securityOptions: security,
+    writeJSON(join(out, 'container.json'), { stage: 'created', id: cid, image: image.Id, kernel: release(), securityOptions: security,
       sysctls, engine: Object.fromEntries(['Version', 'GitCommit', 'Arch', 'Os'].map(k => [k, engine[k]])),
-      apparmor: info.AppArmorProfile, policy: args.policy, baselineSha256: manifest.baselineSha256,
+      apparmor: { requested: 'docker-default', createdMetadata: info.AppArmorProfile, runtimeConfirmed: false }, policy: args.policy, baselineSha256: manifest.baselineSha256,
       candidateSha256: manifest.candidateSha256,
       mounts: mountedBinds.map(m => ({ source: m.Source, destination: m.Destination, rw: m.RW })),
-      network: hc.NetworkMode, capDrop: hc.CapDrop, securityOpt: hc.SecurityOpt,
+      network: hc.NetworkMode, capDrop: hc.CapDrop, securityOptionsRequested: securityOptionSummary(hc.SecurityOpt),
       readOnly: hc.ReadonlyRootfs, user: info.Config.User, hostIPv4: args['host-ip'] });
     const stdout = openSync(join(out, 'stdout.log'), 'w'), stderr = openSync(join(out, 'stderr.log'), 'w');
     let attached;
@@ -115,7 +110,9 @@ export function run(args, call = docker) {
       && !state.OOMKilled && !state.Error, 'Smoke did not pass; inspect stdout.log/stderr.log/state.json');
     const evidence = jsonFile(join(out, 'stdout.log'));
     assert(evidence.result === 'PASS' && Array.isArray(evidence.checks) && evidence.checks.length > 0
-      && evidence.checks.every(c => c.passed === true), 'Smoke evidence is absent or incomplete');
+      && evidence.checks.every(c => c.passed === true)
+      && evidence.checks.some(c => c.name === 'startup-apparmor-enforcing' && c.passed === true
+        && c.detail?.expected === 'docker-default (enforce)' && c.detail?.actual === 'docker-default (enforce)'), 'Smoke evidence is absent or incomplete');
     console.log(`Smoke passed (${args.policy}); evidence:`, out);
   } finally {
     if (cid) assert.equal(call(['rm', '-f', cid], { check: false }).status, 0,

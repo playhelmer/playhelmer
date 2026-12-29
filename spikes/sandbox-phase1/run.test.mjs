@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { HERE, run, prepare } from './run.mjs';
 import { generate, encode, digest } from './policy.mjs';
 const gcpSecurity = ['name=apparmor,profile=default', 'name=seccomp,profile=builtin', 'name=cgroupns'];
-function exercise({ security = ['name=apparmor', 'name=seccomp,profile=builtin'], rejectBeforeCreate = false, policy = 'candidate', stateStatus = 'exited', isolation = 'none', smokeResult = 'PASS', startCode = 0, timeout = false } = {}) {
+function exercise({ security = ['name=apparmor', 'name=seccomp,profile=builtin'], rejectBeforeCreate = false, policy = 'candidate', appArmorProfile = '', appArmorOption = 'apparmor=docker-default', configChanges = {}, expectedMismatches = [], runtimeAppArmor = 'docker-default (enforce)', stateStatus = 'exited', isolation = 'none', smokeResult = 'PASS', startCode = 0, timeout = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'phase1-node-test-'));
   try {
     const deps = join(root, 'deps'), browsers = join(root, 'browsers'), bundle = join(root, 'bundle');
@@ -32,14 +32,14 @@ function exercise({ security = ['name=apparmor', 'name=seccomp,profile=builtin']
       else if (args[0] === 'create') data = 'owned-container';
       else if (args[0] === 'start') {
         if (timeout) throw Error('simulated Docker attach timeout');
-        writeFileSync(options.stdio[1], encode({ result: smokeResult, checks: [{ passed: smokeResult === 'PASS' }] }));
+        writeFileSync(options.stdio[1], encode({ result: smokeResult, checks: [{ passed: smokeResult === 'PASS' }, { name: 'startup-apparmor-enforcing', passed: runtimeAppArmor === 'docker-default (enforce)', detail: { expected: 'docker-default (enforce)', actual: runtimeAppArmor } }] }));
         return { status: startCode };
       } else if (args[1] === '--format') {
         data = encode({ Status: stateStatus, Running: false, ExitCode: 0, OOMKilled: false, Error: '' });
       } else if (args[0] === 'inspect') {
         data = encode([{ HostConfig: { NetworkMode: isolation, Privileged: false, CapAdd: null,
-          CapDrop: ['ALL'], ReadonlyRootfs: true, SecurityOpt: ['no-new-privileges', 'seccomp=fixture'] },
-        Config: { User: 'vscode' }, AppArmorProfile: 'docker-default', NetworkSettings: { Networks: { none: {} } },
+          CapDrop: ['ALL'], ReadonlyRootfs: true, SecurityOpt: ['no-new-privileges', 'seccomp={"secret-test-sentinel":true}', ...(appArmorOption ? [appArmorOption] : [])], ...configChanges },
+        State: { Status: 'created' }, Config: { User: 'vscode', Env: ['CREDENTIAL=env-secret-sentinel'] }, AppArmorProfile: appArmorProfile, NetworkSettings: { Networks: { none: {} } },
         Mounts: [[HERE, '/opt/smoke'], [deps, '/opt/deps'], [browsers, '/opt/browsers']]
           .map(([Source, Destination]) => ({ Type: 'bind', RW: false, Source, Destination })) }]);
       }
@@ -57,9 +57,24 @@ function exercise({ security = ['name=apparmor', 'name=seccomp,profile=builtin']
     }
     assert.deepEqual(calls.at(-1), ['rm', '-f', 'owned-container']);
     const create = calls.find(c => c[0] === 'create');
-    for (const arg of ['--network=none', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--entrypoint=/usr/bin/env', '-i']) assert(create.includes(arg));
+    for (const arg of ['--network=none', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--security-opt=apparmor=docker-default', '--entrypoint=/usr/bin/env', '-i']) assert(create.includes(arg));
     assert(!create.some(a => /OPENAI|SYS_ADMIN|unconfined/.test(a)));
     assert.equal(create.filter(a => a.startsWith('type=bind,')).length, 3);
+    const diagnostics = JSON.parse(readFileSync(join(root, 'out/configuration-checks.json'), 'utf8'));
+    assert.equal(diagnostics.stage, 'created');
+    assert.equal(diagnostics.apparmorRuntimeConfirmed, false);
+    for (const name of expectedMismatches) {
+      const mismatch = diagnostics.checks.find(c => c.name === name);
+      assert(mismatch && mismatch.passed === false, 'Missing mismatch: ' + name);
+      assert(Object.hasOwn(mismatch, 'expected') && Object.hasOwn(mismatch, 'actual'));
+    }
+    if (expectedMismatches.length) {
+      assert(error);
+      assert(!calls.some(c => c[0] === 'start'), 'Invalid created configuration must never start');
+    }
+    const logs = readFileSync(join(root, 'out/configuration-checks.json'), 'utf8')
+      + (existsSync(join(root, 'out/container.json')) ? readFileSync(join(root, 'out/container.json'), 'utf8') : '');
+    assert(!logs.includes('secret-test-sentinel') && !logs.includes('env-secret-sentinel'));
     return error;
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
@@ -100,3 +115,27 @@ for (const [name, security] of [
     exercise({ security, rejectBeforeCreate: true });
   });
 }
+
+test('created GCP metadata may be empty but is not runtime evidence', () => {
+  assert.equal(exercise({ security: gcpSecurity, appArmorProfile: '' }), undefined);
+});
+test('created docker-default metadata remains accepted', () => {
+  assert.equal(exercise({ appArmorProfile: 'docker-default' }), undefined);
+});
+for (const appArmorOption of ['', 'apparmor=unconfined', 'apparmor=custom']) {
+  test('missing/disabled/unexpected AppArmor request rejected: ' + appArmorOption, () => {
+    exercise({ appArmorOption, expectedMismatches: ['apparmor-request'] });
+  });
+}
+for (const appArmorProfile of ['unconfined', 'custom']) {
+  test('unexpected created AppArmor metadata rejected: ' + appArmorProfile, () => {
+    exercise({ appArmorProfile, expectedMismatches: ['apparmor-created-metadata'] });
+  });
+}
+test('each failed isolation condition has expected and actual, and prevents start', () => {
+  exercise({ isolation: 'host', configChanges: { Privileged: true, ReadonlyRootfs: false },
+    expectedMismatches: ['network-mode', 'privileged', 'read-only-rootfs'] });
+});
+test('zero exit and PASS result cannot hide runtime AppArmor failure', () => {
+  assert(exercise({ runtimeAppArmor: 'unconfined' }));
+});

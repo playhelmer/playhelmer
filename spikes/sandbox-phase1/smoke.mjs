@@ -10,8 +10,9 @@ import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { capsZero, rendererChecks, sandboxFlagsEnabled } from './evidence.mjs';
 
+import { afterAppArmorEnforce } from './isolation.mjs';
+
 const require = createRequire(import.meta.url);
-const { chromium } = require('/opt/deps/playwright-core');
 const report = { scope: 'phase1-preparation-only', platform: process.platform,
   node: process.version, startedAt: new Date().toISOString(), checks: [], namespaceProbe: null, renderers: [], result: 'FAIL' };
 const check = (name, condition, detail) => {
@@ -57,93 +58,98 @@ async function findShell() {
 }
 let browser, http;
 try {
-  assert(isIPv4(process.env.PHASE1_HOST_IP), 'PHASE1_HOST_IP must be the VM NIC IPv4');
-  const parent = await snapshot('self');
-  report.parent = parent;
-  report.apparmor = (await readFile('/proc/self/attr/current', 'utf8')).trim();
-  check('non-root', process.getuid() !== 0, process.getuid());
-  check('outer-capabilities-zero', capsZero(parent), parent.status);
-  check('outer-no-new-privileges', parent.status.NoNewPrivs === '1');
-  check('outer-seccomp-active', parent.status.Seccomp === '2' && Number(parent.status.Seccomp_filters) >= 1);
-  check('apparmor-unchanged-enforcing', report.apparmor === 'docker-default (enforce)', report.apparmor);
-  // Process env is cleared by env -i, not inherited from the host or image.
-  const allowedEnv = new Set(['PATH', 'HOME', 'TMPDIR', 'PLAYWRIGHT_BROWSERS_PATH', 'DEBUG', 'PHASE1_HOST_IP']);
-  check('environment-allowlist', Object.keys(process.env).every(k => allowedEnv.has(k)), Object.keys(process.env));
-  const interfaces = networkInterfaces();
-  check('loopback-only', Object.keys(interfaces).every(k => k === 'lo'), interfaces);
-  const routes4 = await readFile('/proc/net/route', 'utf8');
-  const routes6 = await readFile('/proc/net/ipv6_route', 'utf8');
-  report.routes = { ipv4: routes4, ipv6: routes6 };
-  check('no-ipv4-routes', routes4.trim().split('\n').length === 1);
-  check('no-nonloopback-ipv6-routes', routes6.trim().split('\n').filter(Boolean)
-    .every(l => l.trim().split(/\s+/).at(-1) === 'lo'));
-  const probe = spawnSync('/usr/bin/unshare', ['--user', '--map-root-user', '/usr/bin/true'],
-    { encoding: 'utf8', timeout: 5000, env: { PATH: process.env.PATH, HOME: '/tmp' } });
-  report.namespaceProbe = { operation: 'unshare user + own UID/GID map',
-    status: probe.status, signal: probe.signal, stderr: probe.stderr, error: probe.error?.message };
-  check('user-namespace-probe', probe.status === 0, report.namespaceProbe);
-  http = createServer((req, res) => {
-    res.setHeader('Content-Type', 'text/html');
-    res.end('<!doctype html><title>Phase 1</title><h1>Sandbox smoke</h1>');
-  });
-  http.listen(0, '127.0.0.1');
-  await once(http, 'listening');
-  const port = http.address().port;
-  check('node-loopback', await tcp('127.0.0.1', port) === 'CONNECTED');
-  const endpoints = [
-    { name: 'VM-SSH', host: process.env.PHASE1_HOST_IP, port: 22 },
-    { name: 'external-IPv4', host: '1.1.1.1', port: 443 },
-    { name: 'external-IPv6', host: '2606:4700:4700::1111', port: 443 },
-    { name: 'GCP-metadata', host: '169.254.169.254', port: 80 },
-  ];
-  for (const e of endpoints) {
-    const result = await tcp(e.host, e.port);
-    check('node-blocks-' + e.name, ['ENETUNREACH', 'EHOSTUNREACH'].includes(result), { ...e, result });
-  }
-  check('playwright-version', require('/opt/deps/playwright-core/package.json').version === '1.66.1',
-    require('/opt/deps/playwright-core/package.json').version);
-  // Do not try a weaker configuration if any outer-isolation prerequisite fails.
-  assert(report.checks.every(c => c.passed), 'Outer isolation / namespace prerequisite failed');
-  const executablePath = await findShell();
-  report.executable = { path: executablePath, sha256: createHash('sha256')
-    .update(await readFile(executablePath)).digest('hex') };
-  browser = await chromium.launch({ executablePath, headless: true, chromiumSandbox: true, timeout: 15000,
-    env: { PATH: process.env.PATH, HOME: '/tmp', TMPDIR: '/tmp', PLAYWRIGHT_BROWSERS_PATH: '/opt/browsers' } });
-  report.browserVersion = browser.version();
-  check('runtime-browser-version', report.browserVersion === '161.0.8219.4', report.browserVersion);
-  const context = await browser.newContext({ serviceWorkers: 'block' });
-  const page = await context.newPage();
-  await page.goto(`http://127.0.0.1:${port}/`, { timeout: 5000 });
-  check('browser-loopback-page', await page.locator('h1').innerText() === 'Sandbox smoke');
-  const session = await browser.newBrowserCDPSession();
-  const info = await session.send('SystemInfo.getProcessInfo');
-  const browserPid = info.processInfo.find(p => p.type === 'browser')?.id;
-  assert(browserPid, 'CDP browser PID missing');
-  const argv = (await readFile(`/proc/${browserPid}/cmdline`, 'utf8')).split('\0').filter(Boolean);
-  report.browserArgv = argv;
-  check('no-sandbox-disabling-flags', sandboxFlagsEnabled(argv), argv);
-  const renderers = info.processInfo.filter(p => p.type === 'renderer');
-  check('renderer-exists', renderers.length > 0);
-  for (const processInfo of renderers) {
-    const renderer = await snapshot(processInfo.id);
-    report.renderers.push(renderer);
-    for (const [name, passed, detail] of rendererChecks(renderer, parent)) {
-      check('renderer-' + name + '-' + processInfo.id, passed, detail);
+  report.stage = 'startup-apparmor';
+  await afterAppArmorEnforce({ readCurrent: () => readFile('/proc/self/attr/current', 'utf8'), record: check }, async () => {
+    report.stage = 'outer-isolation';
+    assert(isIPv4(process.env.PHASE1_HOST_IP), 'PHASE1_HOST_IP must be the VM NIC IPv4');
+    const parent = await snapshot('self');
+    report.parent = parent;
+    report.apparmor = (await readFile('/proc/self/attr/current', 'utf8')).trim();
+    check('non-root', process.getuid() !== 0, process.getuid());
+    check('outer-capabilities-zero', capsZero(parent), parent.status);
+    check('outer-no-new-privileges', parent.status.NoNewPrivs === '1');
+    check('outer-seccomp-active', parent.status.Seccomp === '2' && Number(parent.status.Seccomp_filters) >= 1);
+    check('apparmor-unchanged-enforcing', report.apparmor === 'docker-default (enforce)', report.apparmor);
+    // Process env is cleared by env -i, not inherited from the host or image.
+    const allowedEnv = new Set(['PATH', 'HOME', 'TMPDIR', 'PLAYWRIGHT_BROWSERS_PATH', 'DEBUG', 'PHASE1_HOST_IP']);
+    check('environment-allowlist', Object.keys(process.env).every(k => allowedEnv.has(k)), Object.keys(process.env));
+    const interfaces = networkInterfaces();
+    check('loopback-only', Object.keys(interfaces).every(k => k === 'lo'), interfaces);
+    const routes4 = await readFile('/proc/net/route', 'utf8');
+    const routes6 = await readFile('/proc/net/ipv6_route', 'utf8');
+    report.routes = { ipv4: routes4, ipv6: routes6 };
+    check('no-ipv4-routes', routes4.trim().split('\n').length === 1);
+    check('no-nonloopback-ipv6-routes', routes6.trim().split('\n').filter(Boolean)
+      .every(l => l.trim().split(/\s+/).at(-1) === 'lo'));
+    const probe = spawnSync('/usr/bin/unshare', ['--user', '--map-root-user', '/usr/bin/true'],
+      { encoding: 'utf8', timeout: 5000, env: { PATH: process.env.PATH, HOME: '/tmp' } });
+    report.namespaceProbe = { operation: 'unshare user + own UID/GID map',
+      status: probe.status, signal: probe.signal, stderr: probe.stderr, error: probe.error?.message };
+    check('user-namespace-probe', probe.status === 0, report.namespaceProbe);
+    http = createServer((req, res) => {
+      res.setHeader('Content-Type', 'text/html');
+      res.end('<!doctype html><title>Phase 1</title><h1>Sandbox smoke</h1>');
+    });
+    http.listen(0, '127.0.0.1');
+    await once(http, 'listening');
+    const port = http.address().port;
+    check('node-loopback', await tcp('127.0.0.1', port) === 'CONNECTED');
+    const endpoints = [
+      { name: 'VM-SSH', host: process.env.PHASE1_HOST_IP, port: 22 },
+      { name: 'external-IPv4', host: '1.1.1.1', port: 443 },
+      { name: 'external-IPv6', host: '2606:4700:4700::1111', port: 443 },
+      { name: 'GCP-metadata', host: '169.254.169.254', port: 80 },
+    ];
+    for (const e of endpoints) {
+      const result = await tcp(e.host, e.port);
+      check('node-blocks-' + e.name, ['ENETUNREACH', 'EHOSTUNREACH'].includes(result), { ...e, result });
     }
-  }
-  // No routes, proxy, routing handlers, or model involved. A timeout alone is not a pass.
-  for (const e of endpoints) {
-    const host = e.host.includes(':') ? `[${e.host}]` : e.host;
-    const url = `https://${host}:${e.port}/`;
-    let result = 'CONNECTED';
-    try { await page.goto(url, { timeout: 5000, waitUntil: 'commit' }); }
-    catch (error) { result = error.message.split('\n')[0]; }
-    check('browser-blocks-' + e.name, /net::ERR_(?:ADDRESS_UNREACHABLE|NETWORK_UNREACHABLE|INTERNET_DISCONNECTED)/.test(result), result);
-  }
-  const after = await snapshot('self');
-  check('outer-privileges-still-minimal', capsZero(after) && after.status.NoNewPrivs === '1');
-  check('outer-network-namespace-unchanged', after.ns.net === parent.ns.net);
-  report.result = report.checks.every(c => c.passed) ? 'PASS' : 'FAIL_OR_INSUFFICIENT_EVIDENCE';
+    check('playwright-version', require('/opt/deps/playwright-core/package.json').version === '1.66.1',
+      require('/opt/deps/playwright-core/package.json').version);
+    // Do not try a weaker configuration if any outer-isolation prerequisite fails.
+    assert(report.checks.every(c => c.passed), 'Outer isolation / namespace prerequisite failed');
+    const executablePath = await findShell();
+    report.executable = { path: executablePath, sha256: createHash('sha256')
+      .update(await readFile(executablePath)).digest('hex') };
+    const { chromium } = require('/opt/deps/playwright-core');
+    browser = await chromium.launch({ executablePath, headless: true, chromiumSandbox: true, timeout: 15000,
+      env: { PATH: process.env.PATH, HOME: '/tmp', TMPDIR: '/tmp', PLAYWRIGHT_BROWSERS_PATH: '/opt/browsers' } });
+    report.browserVersion = browser.version();
+    check('runtime-browser-version', report.browserVersion === '161.0.8219.4', report.browserVersion);
+    const context = await browser.newContext({ serviceWorkers: 'block' });
+    const page = await context.newPage();
+    await page.goto(`http://127.0.0.1:${port}/`, { timeout: 5000 });
+    check('browser-loopback-page', await page.locator('h1').innerText() === 'Sandbox smoke');
+    const session = await browser.newBrowserCDPSession();
+    const info = await session.send('SystemInfo.getProcessInfo');
+    const browserPid = info.processInfo.find(p => p.type === 'browser')?.id;
+    assert(browserPid, 'CDP browser PID missing');
+    const argv = (await readFile(`/proc/${browserPid}/cmdline`, 'utf8')).split('\0').filter(Boolean);
+    report.browserArgv = argv;
+    check('no-sandbox-disabling-flags', sandboxFlagsEnabled(argv), argv);
+    const renderers = info.processInfo.filter(p => p.type === 'renderer');
+    check('renderer-exists', renderers.length > 0);
+    for (const processInfo of renderers) {
+      const renderer = await snapshot(processInfo.id);
+      report.renderers.push(renderer);
+      for (const [name, passed, detail] of rendererChecks(renderer, parent)) {
+        check('renderer-' + name + '-' + processInfo.id, passed, detail);
+      }
+    }
+    // No routes, proxy, routing handlers, or model involved. A timeout alone is not a pass.
+    for (const e of endpoints) {
+      const host = e.host.includes(':') ? `[${e.host}]` : e.host;
+      const url = `https://${host}:${e.port}/`;
+      let result = 'CONNECTED';
+      try { await page.goto(url, { timeout: 5000, waitUntil: 'commit' }); }
+      catch (error) { result = error.message.split('\n')[0]; }
+      check('browser-blocks-' + e.name, /net::ERR_(?:ADDRESS_UNREACHABLE|NETWORK_UNREACHABLE|INTERNET_DISCONNECTED)/.test(result), result);
+    }
+    const after = await snapshot('self');
+    check('outer-privileges-still-minimal', capsZero(after) && after.status.NoNewPrivs === '1');
+    check('outer-network-namespace-unchanged', after.ns.net === parent.ns.net);
+    report.result = report.checks.every(c => c.passed) ? 'PASS' : 'FAIL_OR_INSUFFICIENT_EVIDENCE';
+  });
 } catch (error) {
   report.error = { name: error.name, message: error.message };
 } finally {
