@@ -162,3 +162,7 @@ npm run check
 ```
 
 追加テストは合成データ・Docker mockを使う。テスト用の小さなSeccomp JSONは、実運用の既定プロファイルとして配布・使用しない。
+
+## GCP記録と要件差分レビュー
+
+[GCP実環境結果の台帳](GCP-RESULTS.ja.md) に受領した事実・失敗・未報告を整理した。最新版のGCP合格を宣言するものではない。[評価環境の要件差分案](../../.kiro/specs/manual-testing-mvp/evaluation-environment-delta.md) と [モデル通信仲介の候補比較](../../.kiro/specs/manual-testing-mvp/evaluation-model-boundary-options.md) は文書化承認に基づくレビュー資料で、変更要件・仲介採用・フェーズ2実装の承認ではない。

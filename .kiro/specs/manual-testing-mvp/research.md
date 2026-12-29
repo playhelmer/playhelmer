@@ -101,3 +101,50 @@ README と e2e の自然言語による操作・検証の考え方を踏まえ�
 
 - シナリオの正本、受け入れ基準、対象範囲。[承認済み要件](requirements.md)
 - 仕様駆動開発の段階承認と文書作成の方針。[AGENTS.md](../../../AGENTS.md) · [Vision](../../../VISION.md) · [メッセージ](../../../MESSAGING.md) · [決定事項](../../../DECISIONS.md) · [Git 運用方針](../../steering/git-workflow.md)
+
+---
+
+## 評価環境変更のギャップ分析（記録整理・要件差分レビュー用）
+
+今回の承認は文書化のみ。既存requirements/design/tasks/specメタデータを変更せず、GCPでの失敗・未報告も保持する。モデル仲介は候補で、正式採用・フェーズ2実装・push・PR・実API・GCPホスト変更を承認したものではない。
+
+### 調査対象と証拠の状態
+
+コード基点は549136f8f9421ea66884b2e1b829bb87e6b3d1f3。GCPから受領した最新実行結果はcf2f72eのexit=1／FAIL_OR_INSUFFICIENT_EVIDENCE。多くのsandbox・通信項目は成功したが、CapBndとbrowser VM:22が旧条件で不合格。v2のGCP結果は未受領。Cloudの単体70件・既存単体129件成功をGCP成立性と混同しない。
+
+- [GCP実環境の記録台帳](../../../spikes/sandbox-phase1/GCP-RESULTS.ja.md)
+- [要件差分案・四profile・受入トレーサビリティ](evaluation-environment-delta.md)
+- [モデル仲介の方式・信頼境界・認証・否定試験候補](evaluation-model-boundary-options.md)
+
+### 要件と既存資産の対応・ギャップ分類
+
+| 要件・設計前提 | 既存資産 | 分類・差分 |
+| --- | --- | --- |
+| 6.1/6.3、designブラウザー操作境界、task 1.4 | spikes/isolated.sh、spikes/network.ts、src/petclinic/browser.ts | Constraint：旧127.0.0.1:18765限定とnetwork noneのlo全許可は非同等。製品の操作先限定要件は保持し、環境保証差分をレビューする |
+| 2.2/2.3、6.2/6.4 | examples/petclinic/openai-model.ts、fixtures.ts、setup.md | Missing：新offline環境からの実モデル接続と認可仲介。Unknown：既存実モデル例のbrowserへのキー非伝播の実測、IPC・キーの主体分離、モデルゼロ計数の対応 |
+| 4.1〜4.5 | phase1 VALIDATION、報告要約、ACCEPTANCE-v2 | Constraint：履歴のFAILを再採点しない。Unknown：新条件のGCP成立性と原本対応 |
+| 公開API方針・5.1/5.2、design責任境界 | src/fixture.ts、対象のPetclinicModel契約、dependency-boundary試験 | Constraint：同一Page・既存act/assert・報告・依存方向を維持。Missing：新構成のfixture/route/teardown統合検証 |
+| 5.3/5.4/5.5 | src/petclinic/export.ts、tests/export.test.ts、独立起動素材 | Missing：新環境での独立セットアップ検証。Constraint：モデル仲介を依存にせず、再出力前の資産を保持 |
+| task 5.3正式測定 | tests/mvp-acceptance-plan.md、空テンプレート | Constraint：測定前のplan/profile固定と別run証拠。環境準備を正式測定へ加算しない |
+
+### 実装方針の比較（候補）
+
+| 方針 | 利点・既存の再利用 | 不利な点・互換性 | 規模／リスクの仮評価 |
+| --- | --- | --- | --- |
+| I-A 共通コアへ隔離・仲介設定を追加 | 一か所で接続を見せられる | Docker/IPC/provider責務が共通へ逆流し、公開APIや独立出力を不必要に拘束する | L／高。現在の責務原則に不適合で推奨しない |
+| I-B 評価専用の分離サービス・制御を新設 | credential・OS主体境界を独立に検証できる可能性。コアの契約は保持 | browser接続、route.fetch、対象への通信、停止・監査の調整が必要。新しい能力を増やす | L／高。未検証の跨境界接続が多く詳細研究が必要 |
+| I-C ハーネス＋導入例adapterの追加で既存コアを再利用 | 対象側PetclinicModel契約と既存Page/fixtureの再利用を目指せる。環境責務を製品から分ける | adapterだけではOS隔離にならない。I-B等の主体分離を組み合わせる必要があり、型・abort・計測の互換性も未証明 | M〜L／高。設計規模は接続方式と脅威範囲の確定待ち |
+
+規模は比較用の仮区分で、実装期間や実現性の約束ではない。詳細設計ではI-Cの責務分担を目標とし、必要な主体分離を比較する。モデル境界文書のB/Cを候補として検討し、共有socketやfetcher差替えを隔離と見なさない。採用判断はレビュー後。
+
+### 詳細設計へ持ち越す研究項目
+
+- U2（任意Nodeコード）を含む脅威範囲と、C0と同一プロセスに置かない境界。既存の有限テンプレートEncoreと任意コードを区別する。
+- IPCの具体的な方式、FD/UDS/peer認証・失効、proc/mount/UID分離、browser/対象コードへの非伝播。network noneはIPC遮断の証明ではない。
+- providerキーをB0に限定する方法。現行fetcherにはAuthorizationが渡り、通常Chromium launchは親環境を継承し得るため、既存実モデル例を安全な新境界として流用しない。
+- standard Playwrightの接続・route.fetch・localhost origin・fixture/reportを維持する環境配線、失敗/abort/usage・接続生成/キー読取/HTTP数の対応。
+- 旧port限定を必要とする試験の扱い、独立出力セットアップと依存、正式測定の環境profileと計画版。
+
+### 段階別承認
+
+次は要件差分ER-01〜13のレビュー。採用後に詳細設計へ反映し、モデル仲介の方式・信頼境界・互換性をレビューする。その後にタスクと受入計画の変更、フェーズ2実装を個別承認する。spec.jsonの既存approvedフラグは過去の仕様に対するもので、新差分の承認根拠にしない。今回は変更していない。
