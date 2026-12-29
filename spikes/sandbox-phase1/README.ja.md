@@ -4,6 +4,8 @@
 
 ## 現在の状態と停止条件
 
+最新の受入条件は、ユーザー承認済みの [phase1-v2](ACCEPTANCE-v2.ja.md) に従う。cf2f72eのGCP不合格結果は保持し、新規出力先で再検証する。
+
 実装と機械的チェックの結果は [VALIDATION.ja.md](VALIDATION.ja.md) を参照する。Docker Engineの正しいタグ `docker-v29.10.2` はコミット `d47b4722349508a1cdad9fe684a649feedec33de`。そのvendor内のSeccomp v0.3.0既定JSONを、バイト列を変えずに同梱した。
 
 - [既定プロファイル](seccomp/docker-29.10.2-default.json)
@@ -128,14 +130,14 @@ node spikes/sandbox-phase1/run.mjs run \
 
 候補実行の終了コード0、`stdout.log` の `result: PASS`、全checksの成功、コンテナ削除をすべて満たす必要がある。
 
-- 非root、外側CapabilityのPrm/Eff/Bnd/Ambが0、NoNewPrivs=1、Seccomp=2、AppArmor=docker-default (enforce)。Docker側のread-only・マウント制約も確認する。
+- 非root、外側CapabilityのPrm/Eff/Inh/Bnd/Ambが0、NoNewPrivs=1、Seccomp=2、AppArmor=docker-default (enforce)。Docker側のread-only・マウント制約も確認する。
 - user namespace作成・自UID/GIDマップ設定のプローブ成功。
 - 固定Playwright 1.66.1、Headless Shell rev 1260、実行時バージョン161.0.8219.4。実行ファイルSHA256を保存する。
 - `chromiumSandbox: true` で起動し、実引数にサンドボックスを無効化する指定がない。
-- rendererのCapabilityが0、NoNewPrivs=1、外側より多いSeccompフィルター、入れ子PID、異なるUIDマップとuser/PID/network namespaceを確認する。
+- rendererのPrm/Eff/Inh/Ambが0、NoNewPrivs=1。Bndは0またはv2の全条件を満たすレビュー済みの全ビット値だけを許容する。単一UID/GIDマップ、カーネルPNSによるuser namespaceの子孫関係、安定した観測、追加SeccompとPID/net隔離を確認する。詳細はv2文書に従う。
 - `/proc` のnamespaceリンク等がEACCES/EPERMで読めなければ証拠不足として不合格扱いにする。権限を追加して読めるようにせず、結果を持ち帰り、別の証明方法をレビューする。
 - NodeおよびChromiumからコンテナ内loopbackへのアクセス・ページ表示が成功する。
-- NodeからVMのSSH、外部IPv4/IPv6、GCPメタデータのTCP検査が到達不可。Chromiumでも同じ宛先へのナビゲーションが明示的な到達不能エラーになる。タイムアウト・接続拒否・TLSエラーだけでは合格にしない。
+- NodeからVMのSSH、外部IPv4/IPv6、GCPメタデータのTCP検査が到達不可。ChromiumはVMだけ443番へ変更し、外部IPv4/IPv6・メタデータの宛先は維持して、明示的な到達不能エラーになる。ERR_UNSAFE_PORTは成功にしない。タイムアウト・接続拒否・TLSエラーだけでは合格にしない。
 - 検証後も外側の最小権限とnetwork namespaceが維持される。
 
 Chromeのサンドボックス全体を形式的に証明する試験ではない。Linux側の実効状態を観測する限定的スモークであり、ネットワークも指定した経路の検査に限る。UDP/DNS、全ソケット種別、全カーネル攻撃面を網羅した保証にはしない。`network none` は同じコンテナ内の他loopbackポートを遮断しない。

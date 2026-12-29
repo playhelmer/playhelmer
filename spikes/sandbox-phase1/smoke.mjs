@@ -3,17 +3,19 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { readFile, readlink, readdir } from 'node:fs/promises';
-import { networkInterfaces } from 'node:os';
+import { networkInterfaces, release } from 'node:os';
 import { createServer } from 'node:http';
 import { createConnection, isIPv4 } from 'node:net';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { capsZero, rendererChecks, sandboxFlagsEnabled } from './evidence.mjs';
+import { ACCEPTANCE_VERSION, capsZero, rendererChecks, sandboxFlagsEnabled, snapshotStability } from './evidence.mjs';
 
+import { collectNamespaceParents } from './namespace-proof.mjs';
+import { endpoints, nodeNetworkUnreachable, browserNetworkUnreachable } from './network.mjs';
 import { afterAppArmorEnforce } from './isolation.mjs';
 
 const require = createRequire(import.meta.url);
-const report = { scope: 'phase1-preparation-only', platform: process.platform,
+const report = { scope: 'phase1-preparation-only', acceptanceVersion: ACCEPTANCE_VERSION, platform: process.platform,
   node: process.version, startedAt: new Date().toISOString(), checks: [], namespaceProbe: null, renderers: [], result: 'FAIL' };
 const check = (name, condition, detail) => {
   report.checks.push({ name, passed: Boolean(condition), detail });
@@ -27,11 +29,18 @@ async function snapshot(pid) {
     try { ns[kind] = await readlink(root + '/ns/' + kind); }
     catch (e) { ns[kind] = { unavailable: e.code }; }
   }
-  let uidMap;
+  let uidMap, gidMap;
   try { uidMap = (await readFile(root + '/uid_map', 'utf8')).trim(); }
   catch (e) { uidMap = { unavailable: e.code }; }
-  return { pid, status: Object.fromEntries(['Uid', 'Gid', 'NSpid', 'CapPrm', 'CapEff', 'CapBnd',
-    'CapAmb', 'NoNewPrivs', 'Seccomp', 'Seccomp_filters'].map(k => [k, status[k]])), ns, uidMap };
+  try { gidMap = (await readFile(root + '/gid_map', 'utf8')).trim(); }
+  catch (e) { gidMap = { unavailable: e.code }; }
+  let startTime;
+  try {
+    const stat = await readFile(root + '/stat', 'utf8');
+    startTime = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/)[19];
+  } catch (e) { startTime = { unavailable: e.code }; }
+  return { pid, startTime, status: Object.fromEntries(['Uid', 'Gid', 'NSpid', 'CapPrm', 'CapEff', 'CapInh', 'CapBnd',
+    'CapAmb', 'NoNewPrivs', 'Seccomp', 'Seccomp_filters'].map(k => [k, status[k]])), ns, uidMap, gidMap };
 }
 function tcp(host, port) {
   return new Promise(resolve => {
@@ -61,6 +70,13 @@ try {
   report.stage = 'startup-apparmor';
   await afterAppArmorEnforce({ readCurrent: () => readFile('/proc/self/attr/current', 'utf8'), record: check }, async () => {
     report.stage = 'outer-isolation';
+    report.kernel = { release: release(), arch: process.arch, platform: process.platform };
+    try {
+      const raw = (await readFile('/proc/sys/kernel/cap_last_cap', 'utf8')).trim();
+      report.kernel.capLastCap = /^[0-9]+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : null;
+    } catch (error) { report.kernel.capLastCap = { unavailable: error.code }; }
+    try { report.kernel.build = (await readFile('/proc/version', 'utf8')).trim(); }
+    catch (error) { report.kernel.build = { unavailable: error.code }; }
     assert(isIPv4(process.env.PHASE1_HOST_IP), 'PHASE1_HOST_IP must be the VM NIC IPv4');
     const parent = await snapshot('self');
     report.parent = parent;
@@ -94,15 +110,10 @@ try {
     await once(http, 'listening');
     const port = http.address().port;
     check('node-loopback', await tcp('127.0.0.1', port) === 'CONNECTED');
-    const endpoints = [
-      { name: 'VM-SSH', host: process.env.PHASE1_HOST_IP, port: 22 },
-      { name: 'external-IPv4', host: '1.1.1.1', port: 443 },
-      { name: 'external-IPv6', host: '2606:4700:4700::1111', port: 443 },
-      { name: 'GCP-metadata', host: '169.254.169.254', port: 80 },
-    ];
-    for (const e of endpoints) {
+    const targets = endpoints(process.env.PHASE1_HOST_IP);
+    for (const e of targets.node) {
       const result = await tcp(e.host, e.port);
-      check('node-blocks-' + e.name, ['ENETUNREACH', 'EHOSTUNREACH'].includes(result), { ...e, result });
+      check('node-blocks-' + e.name, nodeNetworkUnreachable(result), { ...e, result });
     }
     check('playwright-version', require('/opt/deps/playwright-core/package.json').version === '1.66.1',
       require('/opt/deps/playwright-core/package.json').version);
@@ -131,19 +142,27 @@ try {
     check('renderer-exists', renderers.length > 0);
     for (const processInfo of renderers) {
       const renderer = await snapshot(processInfo.id);
+      const namespaceParents = collectNamespaceParents();
+      const afterObservation = await snapshot(processInfo.id);
+      renderer.stability = snapshotStability(renderer, afterObservation);
+      renderer.namespaceParents = namespaceParents;
       report.renderers.push(renderer);
-      for (const [name, passed, detail] of rendererChecks(renderer, parent)) {
+      for (const [name, passed, detail] of rendererChecks(renderer, parent, { kernel: report.kernel, namespaceParents })) {
         check('renderer-' + name + '-' + processInfo.id, passed, detail);
       }
     }
+    if (!report.checks.every(c => c.passed)) {
+      report.result = 'FAIL_OR_INSUFFICIENT_EVIDENCE';
+      throw Error('Renderer isolation evidence incomplete; subsequent browser network tests were not started');
+    }
     // No routes, proxy, routing handlers, or model involved. A timeout alone is not a pass.
-    for (const e of endpoints) {
+    for (const e of targets.browser) {
       const host = e.host.includes(':') ? `[${e.host}]` : e.host;
       const url = `https://${host}:${e.port}/`;
       let result = 'CONNECTED';
       try { await page.goto(url, { timeout: 5000, waitUntil: 'commit' }); }
       catch (error) { result = error.message.split('\n')[0]; }
-      check('browser-blocks-' + e.name, /net::ERR_(?:ADDRESS_UNREACHABLE|NETWORK_UNREACHABLE|INTERNET_DISCONNECTED)/.test(result), result);
+      check('browser-blocks-' + e.name, browserNetworkUnreachable(result), result);
     }
     const after = await snapshot('self');
     check('outer-privileges-still-minimal', capsZero(after) && after.status.NoNewPrivs === '1');

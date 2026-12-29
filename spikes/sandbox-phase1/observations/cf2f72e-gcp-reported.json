@@ -1,0 +1,48 @@
+{
+  "source": "User-reported GCP results; summary, not a copy of raw artifacts",
+  "head": "cf2f72e6f701475b26a4e04844330d9728936096",
+  "acceptanceVersion": "original criteria before phase1-v2",
+  "unitTestsPassed": 42,
+  "configurationChecksPassedPerRun": 17,
+  "baseline": {
+    "apparmor": "docker-default (enforce)",
+    "outerCapabilitiesZero": true,
+    "nodeNetworkProbesPassed": true,
+    "userNamespaceProbeExit": 1,
+    "userNamespaceProbeError": "Operation not permitted",
+    "chromiumStarted": false
+  },
+  "candidate": {
+    "result": "FAIL_OR_INSUFFICIENT_EVIDENCE",
+    "exitCode": 1,
+    "failedChecks": ["renderer-capabilities-zero", "browser-blocks-VM-SSH"],
+    "playwright": "1.66.1",
+    "browserRevision": "1260",
+    "browserVersion": "161.0.8219.4",
+    "browserSha256": "f97d08df3502f909fdcaec1d608ae12b3e0e9b461aa9414e6335a43aa1c764ad",
+    "outerStatus": {
+      "CapPrm": "0000000000000000", "CapEff": "0000000000000000",
+      "CapInh": null, "CapBnd": "0000000000000000", "CapAmb": "0000000000000000",
+      "NoNewPrivs": "1", "Seccomp": "2", "Seccomp_filters": "1"
+    },
+    "rendererStatus": {
+      "CapPrm": "0000000000000000", "CapEff": "0000000000000000",
+      "CapInh": null, "CapBnd": "000001ffffffffff", "CapAmb": "0000000000000000",
+      "NoNewPrivs": "1", "Seccomp": "2", "Seccomp_filters": "2", "NSpid": "78 4 1"
+    },
+    "outerNamespaces": {"user": "user:[4026531837]", "pid": "pid:[4026532386]", "net": "net:[4026532388]"},
+    "rendererNamespaces": {"user": "user:[4026532452]", "pid": "pid:[4026532453]", "net": "net:[4026532456]"},
+    "rendererUidMap": "1002 1002 1",
+    "rendererGidMap": null,
+    "namespaceParentIoctlEvidence": null,
+    "browserVmSshResult": "page.goto: net::ERR_UNSAFE_PORT at https://10.10.0.2:22/",
+    "otherReportedSuccesses": [
+      "user namespace probe", "sandboxed Chromium launch without disabling flags", "page display",
+      "renderer presence and distinct user/PID/network namespaces", "additional renderer Seccomp filter",
+      "all Node network probes", "browser external IPv4/IPv6/metadata isolation probes",
+      "post-test outer privileges and network namespace unchanged"
+    ]
+  },
+  "missingObservationsAreNotAssumedSuccessful": true,
+  "phase1Accepted": false
+}

@@ -10,6 +10,7 @@ import { isIPv4 } from 'node:net';
 import { release } from 'node:os';
 import { additions, digest, encode, generate, verify, policyDiff } from './policy.mjs';
 import { createdConfigurationChecks, securityOptionSummary } from './isolation.mjs';
+import { ACCEPTANCE_VERSION } from './evidence.mjs';
 export const HERE = dirname(fileURLToPath(import.meta.url));
 const jsonFile = path => JSON.parse(readFileSync(path, 'utf8'));
 const writeJSON = (path, value) => writeFileSync(path, encode(value));
@@ -39,7 +40,7 @@ export function prepare(args, call = docker) {
   const out = freshDir(args.out), encoded = encode(candidate);
   writeFileSync(join(out, 'baseline.json'), raw);
   writeFileSync(join(out, 'candidate.json'), encoded);
-  writeJSON(join(out, 'manifest.json'), { schema: 1, engineVersion: engine.Version,
+  writeJSON(join(out, 'manifest.json'), { schema: 1, acceptanceVersion: ACCEPTANCE_VERSION, engineVersion: engine.Version,
     engineGitCommit: engine.GitCommit, arch: engine.Arch, baselineSha256: digest(raw),
     candidateSha256: digest(encoded), provenance, additions: additions() });
   writeFileSync(join(out, 'policy.diff'), policyDiff(JSON.parse(raw.toString()), candidate));
@@ -93,7 +94,7 @@ export function run(args, call = docker) {
       try { sysctls[key] = readFileSync('/proc/sys/' + key, 'utf8').trim(); }
       catch (error) { sysctls[key] = { unavailable: error.code }; }
     }
-    writeJSON(join(out, 'container.json'), { stage: 'created', id: cid, image: image.Id, kernel: release(), securityOptions: security,
+    writeJSON(join(out, 'container.json'), { stage: 'created', acceptanceVersion: ACCEPTANCE_VERSION, id: cid, image: image.Id, kernel: release(), securityOptions: security,
       sysctls, engine: Object.fromEntries(['Version', 'GitCommit', 'Arch', 'Os'].map(k => [k, engine[k]])),
       apparmor: { requested: 'docker-default', createdMetadata: info.AppArmorProfile, runtimeConfirmed: false }, policy: args.policy, baselineSha256: manifest.baselineSha256,
       candidateSha256: manifest.candidateSha256,
@@ -109,7 +110,7 @@ export function run(args, call = docker) {
     assert(attached.status === 0 && state.Status === 'exited' && !state.Running && state.ExitCode === 0
       && !state.OOMKilled && !state.Error, 'Smoke did not pass; inspect stdout.log/stderr.log/state.json');
     const evidence = jsonFile(join(out, 'stdout.log'));
-    assert(evidence.result === 'PASS' && Array.isArray(evidence.checks) && evidence.checks.length > 0
+    assert(evidence.acceptanceVersion === ACCEPTANCE_VERSION && evidence.result === 'PASS' && Array.isArray(evidence.checks) && evidence.checks.length > 0
       && evidence.checks.every(c => c.passed === true)
       && evidence.checks.some(c => c.name === 'startup-apparmor-enforcing' && c.passed === true
         && c.detail?.expected === 'docker-default (enforce)' && c.detail?.actual === 'docker-default (enforce)'), 'Smoke evidence is absent or incomplete');

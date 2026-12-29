@@ -71,3 +71,25 @@ Cloudでの回帰試験はDocker mockを使用。修正版のGCP実行成功を�
 Cloud回帰試験：GCPと同じcreated時の空欄を既定mockへ反映。修正前に失敗を確認し、修正後のNode試験42件が成功。AppArmor要求の欠落・無効化・想定外、作成時の不正プロファイル、実行時の空欄・unconfined・complain・読取失敗を拒否する試験を追加。実行時検査の失敗をexit=0/result=PASSで隠しても拒否する。全mjs構文チェック、npm run check、差分チェックも成功。
 
 Seccompの既定・候補JSON、追加7ルール、両SHA256は前回から不変。network none、Capability全削除、NNP、非root、read-only、マウント条件も維持。Cloudの成功はモックによる回帰試験の結果であり、修正版のGCP起動・実効サンドボックス成功は未確認。ホスト設定変更、AppArmorプロファイル登録、フェーズ2、PR更新・マージ、実モデル接続は行っていない。
+
+## 承認済み受入条件phase1-v2と再検証準備
+
+ユーザーはcf2f72eのGCP結果を報告し、その後、外側／rendererのCapability条件分離と通信検査変更を明示承認した。原結果はexit=1、FAIL_OR_INSUFFICIENT_EVIDENCEのまま、[報告要約](observations/cf2f72e-gcp-reported.json) として追加保存。原本ログを変更したり旧結果を合格に再採点したりしていない。CapInh、GIDマップ、カーネルのnamespace親情報は旧報告で未観測として記録した。
+
+実装は [ACCEPTANCE-v2.ja.md](ACCEPTANCE-v2.ja.md) に従う。外側はPrm/Eff/Inh/Bnd/Ambの5集合が0。rendererはPrm/Eff/Inh/Ambが0、NNP=1。Bnd非ゼロは7.0.0-1022-gcp／Linux x64／cap_last_cap=40／整合するproc version、単一の非root UID/GIDマップ、カーネル由来のPNS連鎖、観測安定性、既存のSeccomp・namespace条件がすべて揃った場合の000001ffffffffffだけを認める。0以外の未知・部分マスクや欠落は拒否する。
+
+namespace親子関係は既存util-linuxのlsnsでNS_GET_PARENT由来のPNSを取得して追跡する。inodeの相違、PPid、表示ツリーからの推測は使わない。PNS=0、欠落、権限拒否、未対応は証拠不足として停止する。権限追加・新規ツール導入はしない。Cloudでもreadonlyのcollectorが実ツールでJSONを取得できることを確認したが、GCPのrendererについての親子関係取得を検証したものではない。
+
+NodeのVM:22検査は維持。ChromiumだけVM:443へ変更し、ERR_UNSAFE_PORT／timeout／接続拒否／TLSエラーを成功にしない。受入条件バージョンを報告・manifestへ付け、旧版・バージョン欠落の成功報告をv2へ読み替えない。
+
+Cloudの機械的な結果：
+
+- フェーズ1 Node単体試験：70件成功。条件付きBnd正常系、5集合／4集合の非ゼロ・欠落、未知マスク、カーネル不一致、広いマップ、PNS欠落・循環・競合、inode／プロセス系譜のみの偽証拠、LSNS失敗、PID再利用等、通信エラー分類、旧報告拒否を含む。
+- 既存 `env -u OPENAI_API_KEY npm run test:unit`：129件成功。モデル関連はmockで、実API呼出しはない。
+- 全mjsのNode構文チェック、`npm run check`、差分チェック：成功。
+- Seccomp既定・候補ファイル、policy.mjs、追加7ルールは変更なし。両SHA256も従来値と一致。
+- AppArmor、Dockerのネットワーク・最小権限・マウント条件は変更なし。
+
+残るGCP確認事項：CapInh・GIDマップ・cap_last_cap／kernel buildの採取、同じ非root権限で全PNS連鎖を取得できること、新しいVM:443ブラウザー検査、新条件でのCandidate成功。PNSが取れない場合は意図した証拠不足停止となり、追加権限で回避しない。カーネル配布元の全差分監査やプロセス全生存期間の保証を行ったとは主張しない。新しい出力先で再検証し、GCP結果が揃うまでフェーズ1は合格にしない。
+
+修正版のGCP実行は未実施。ホスト設定変更、AppArmor登録、フェーズ2、PR更新・マージ、OpenAI API呼出しは行っていない。

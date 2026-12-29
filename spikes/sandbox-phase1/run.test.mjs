@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HERE, run, prepare } from './run.mjs';
 import { generate, encode, digest } from './policy.mjs';
+import { ACCEPTANCE_VERSION } from './evidence.mjs';
 const gcpSecurity = ['name=apparmor,profile=default', 'name=seccomp,profile=builtin', 'name=cgroupns'];
-function exercise({ security = ['name=apparmor', 'name=seccomp,profile=builtin'], rejectBeforeCreate = false, policy = 'candidate', appArmorProfile = '', appArmorOption = 'apparmor=docker-default', configChanges = {}, expectedMismatches = [], runtimeAppArmor = 'docker-default (enforce)', stateStatus = 'exited', isolation = 'none', smokeResult = 'PASS', startCode = 0, timeout = false } = {}) {
+function exercise({ acceptanceVersion = ACCEPTANCE_VERSION, security = ['name=apparmor', 'name=seccomp,profile=builtin'], rejectBeforeCreate = false, policy = 'candidate', appArmorProfile = '', appArmorOption = 'apparmor=docker-default', configChanges = {}, expectedMismatches = [], runtimeAppArmor = 'docker-default (enforce)', stateStatus = 'exited', isolation = 'none', smokeResult = 'PASS', startCode = 0, timeout = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'phase1-node-test-'));
   try {
     const deps = join(root, 'deps'), browsers = join(root, 'browsers'), bundle = join(root, 'bundle');
@@ -32,7 +33,9 @@ function exercise({ security = ['name=apparmor', 'name=seccomp,profile=builtin']
       else if (args[0] === 'create') data = 'owned-container';
       else if (args[0] === 'start') {
         if (timeout) throw Error('simulated Docker attach timeout');
-        writeFileSync(options.stdio[1], encode({ result: smokeResult, checks: [{ passed: smokeResult === 'PASS' }, { name: 'startup-apparmor-enforcing', passed: runtimeAppArmor === 'docker-default (enforce)', detail: { expected: 'docker-default (enforce)', actual: runtimeAppArmor } }] }));
+        const evidence = { acceptanceVersion, result: smokeResult, checks: [{ passed: smokeResult === 'PASS' }, { name: 'startup-apparmor-enforcing', passed: runtimeAppArmor === 'docker-default (enforce)', detail: { expected: 'docker-default (enforce)', actual: runtimeAppArmor } }] };
+        if (acceptanceVersion === null) delete evidence.acceptanceVersion;
+        writeFileSync(options.stdio[1], encode(evidence));
         return { status: startCode };
       } else if (args[1] === '--format') {
         data = encode({ Status: stateStatus, Running: false, ExitCode: 0, OOMKilled: false, Error: '' });
@@ -138,4 +141,11 @@ test('each failed isolation condition has expected and actual, and prevents star
 });
 test('zero exit and PASS result cannot hide runtime AppArmor failure', () => {
   assert(exercise({ runtimeAppArmor: 'unconfined' }));
+});
+
+test('old or missing acceptance version is never reinterpreted as a v2 success', () => {
+  for (const acceptanceVersion of [undefined, 'phase1-v1']) {
+    // Null instructs the mock to omit the acceptanceVersion field.
+    assert(exercise({ acceptanceVersion: acceptanceVersion ?? null }));
+  }
 });
