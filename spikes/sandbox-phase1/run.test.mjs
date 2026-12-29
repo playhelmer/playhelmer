@@ -1,0 +1,75 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { HERE, run, prepare } from './run.mjs';
+import { generate, encode, digest } from './policy.mjs';
+function exercise({ stateStatus = 'exited', isolation = 'none', smokeResult = 'PASS', startCode = 0, timeout = false } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'phase1-node-test-'));
+  try {
+    const deps = join(root, 'deps'), browsers = join(root, 'browsers'), bundle = join(root, 'bundle');
+    for (const p of [deps, browsers, bundle]) mkdirSync(p);
+    mkdirSync(join(deps, 'playwright-core'));
+    writeFileSync(join(deps, 'playwright-core/package.json'), '{}');
+    const engine = { Version: '29.10.2', GitCommit: 'fixture', Arch: 'amd64', Os: 'linux' };
+    const raw = Buffer.from('{"defaultAction":"SCMP_ACT_ERRNO","syscalls":[]}');
+    const provenance = { engineVersion: '29.10.2', engineGitCommit: 'fixture', baselineSha256: digest(raw),
+      source: 'test fixture', license: 'fixture', reviewedBy: 'test' };
+    const candidate = generate(raw, provenance, engine);
+    writeFileSync(join(bundle, 'baseline.json'), raw);
+    writeFileSync(join(bundle, 'candidate.json'), encode(candidate));
+    writeFileSync(join(bundle, 'manifest.json'), encode({ provenance,
+      baselineSha256: digest(raw), candidateSha256: digest(encode(candidate)) }));
+    const calls = [];
+    function call(args, options = {}) {
+      calls.push(args);
+      let data = '';
+      if (args[0] === 'version') data = encode(engine);
+      else if (args[0] === 'info') data = encode(['name=apparmor', 'name=seccomp,profile=builtin']);
+      else if (args[0] === 'image') data = encode([{ Id: 'sha256:fixture', Architecture: 'amd64', Os: 'linux' }]);
+      else if (args[0] === 'create') data = 'owned-container';
+      else if (args[0] === 'start') {
+        if (timeout) throw Error('simulated Docker attach timeout');
+        writeFileSync(options.stdio[1], encode({ result: smokeResult, checks: [{ passed: smokeResult === 'PASS' }] }));
+        return { status: startCode };
+      } else if (args[1] === '--format') {
+        data = encode({ Status: stateStatus, Running: false, ExitCode: 0, OOMKilled: false, Error: '' });
+      } else if (args[0] === 'inspect') {
+        data = encode([{ HostConfig: { NetworkMode: isolation, Privileged: false, CapAdd: null,
+          CapDrop: ['ALL'], ReadonlyRootfs: true, SecurityOpt: ['no-new-privileges', 'seccomp=fixture'] },
+        Config: { User: 'vscode' }, AppArmorProfile: 'docker-default', NetworkSettings: { Networks: { none: {} } },
+        Mounts: [[HERE, '/opt/smoke'], [deps, '/opt/deps'], [browsers, '/opt/browsers']]
+          .map(([Source, Destination]) => ({ Type: 'bind', RW: false, Source, Destination })) }]);
+      }
+      return { status: 0, stdout: data, stderr: '' };
+    }
+    let error;
+    try { run({ bundle, deps, browsers, image: 'image', 'host-ip': '10.10.0.2', out: join(root, 'out'), policy: 'candidate' }, call); }
+    catch (e) { error = e; }
+    assert.deepEqual(calls.at(-1), ['rm', '-f', 'owned-container']);
+    const create = calls.find(c => c[0] === 'create');
+    for (const arg of ['--network=none', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--entrypoint=/usr/bin/env', '-i']) assert(create.includes(arg));
+    assert(!create.some(a => /OPENAI|SYS_ADMIN|unconfined/.test(a)));
+    assert.equal(create.filter(a => a.startsWith('type=bind,')).length, 3);
+    return error;
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+test('hardened launch and cleanup', () => assert.equal(exercise(), undefined));
+test('created but never started is not success', () => assert(exercise({ stateStatus: 'created' })));
+test('changed isolation is rejected and cleaned up', () => assert(exercise({ isolation: 'host' })));
+test('zero exit with failed evidence is not success', () => assert(exercise({ smokeResult: 'FAIL' })));
+test('failed attach is not success', () => assert(exercise({ startCode: 1 })));
+test('attach timeout still cleans up owned container', () => assert(exercise({ timeout: true })));
+test('prepare writes exact pinned candidate and preserves baseline', () => {
+  const root = mkdtempSync(join(tmpdir(), 'phase1-prepare-test-'));
+  try {
+    const baseline = join(HERE, 'seccomp/docker-29.10.2-default.json');
+    const args = { baseline, provenance: join(HERE, 'seccomp/provenance.json'), out: join(root, 'out') };
+    prepare(args, () => ({ stdout: encode({ Version: '29.10.2', GitCommit: 'd47b472', Arch: 'amd64', Os: 'linux' }) }));
+    assert.equal(readFileSync(join(args.out, 'candidate.json'), 'utf8'), readFileSync(join(HERE, 'seccomp/candidate.json'), 'utf8'));
+    assert.deepEqual(readFileSync(join(args.out, 'baseline.json')), readFileSync(baseline));
+    assert.equal(readFileSync(join(args.out, 'policy.diff'), 'utf8'), readFileSync(join(HERE, 'seccomp/policy.diff'), 'utf8'));
+    assert.throws(() => prepare(args, () => ({ stdout: encode({ Version: '29.9.2' }) })));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

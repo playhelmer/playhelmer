@@ -1,0 +1,8 @@
+{
+  "engineVersion": "29.10.2",
+  "engineGitCommit": "d47b4722349508a1cdad9fe684a649feedec33de",
+  "baselineSha256": "6416b47770785a41ac59073cdc77d9fe98517df2799dc83ef207e622de3053f6",
+  "source": "https://github.com/moby/moby/blob/d47b4722349508a1cdad9fe684a649feedec33de/vendor/github.com/moby/profiles/seccomp/default.json (docker-v29.10.2; github.com/moby/profiles/seccomp v0.3.0)",
+  "license": "Apache-2.0; see LICENSE and SOURCE.ja.md in this directory",
+  "reviewedBy": "Codex: pinned Engine source dependency and default-profile loader inspected; GCP binary GitCommit match required at prepare"
+}
