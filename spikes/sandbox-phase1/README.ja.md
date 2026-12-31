@@ -1,10 +1,10 @@
 # Chromium サンドボックス成立性のフェーズ1検証
 
-これは PR #21 の `8476b853209209bcd16316d9e815780bbf96fd8e` を基点とする、承認済みの環境準備スパイク。正式タスク5.3、Petclinic、既存Playwright経路、独立エクスポートの統合は実行しない。モデル接続は実装しない。GCPの結果が揃うまではフェーズ2へ進まない。
+これは PR #21 の `8476b853209209bcd16316d9e815780bbf96fd8e` を基点とする、承認済みの環境準備スパイク。正式タスク5.3、Petclinic、既存Playwright経路、独立エクスポートの統合は実行しない。モデル接続は実装しない。549136fのphase1-v2受入条件成立はユーザー報告済み。フェーズ2実装は別途承認が必要。
 
 ## 現在の状態と停止条件
 
-最新の受入条件は、ユーザー承認済みの [phase1-v2](ACCEPTANCE-v2.ja.md) に従う。cf2f72eのGCP不合格結果は保持し、新規出力先で再検証する。
+最新の受入条件は、ユーザー承認済みの [phase1-v2](ACCEPTANCE-v2.ja.md) に従う。cf2f72eのGCP不合格結果を保持し、549136fの新規再検証は合格とのユーザー報告を記録する。
 
 実装と機械的チェックの結果は [VALIDATION.ja.md](VALIDATION.ja.md) を参照する。Docker Engineの正しいタグ `docker-v29.10.2` はコミット `d47b4722349508a1cdad9fe684a649feedec33de`。そのvendor内のSeccomp v0.3.0既定JSONを、バイト列を変えずに同梱した。
 
@@ -165,4 +165,4 @@ npm run check
 
 ## GCP記録と要件差分レビュー
 
-[GCP実環境結果の台帳](GCP-RESULTS.ja.md) に受領した事実・失敗・未報告を整理した。最新版のGCP合格を宣言するものではない。[評価環境の要件差分案](../../.kiro/specs/manual-testing-mvp/evaluation-environment-delta.md) と [モデル通信仲介の候補比較](../../.kiro/specs/manual-testing-mvp/evaluation-model-boundary-options.md) は文書化承認に基づくレビュー資料で、変更要件・仲介採用・フェーズ2実装の承認ではない。
+[GCP実環境結果の台帳](GCP-RESULTS.ja.md) に受領した事実・失敗・未報告を整理した。549136fのGCP合格はユーザー報告として記録し、Codexは原本を未確認。[評価環境の要件差分案](../../.kiro/specs/manual-testing-mvp/evaluation-environment-delta.md) と [モデル通信仲介の候補比較](../../.kiro/specs/manual-testing-mvp/evaluation-model-boundary-options.md) は文書化承認に基づくレビュー資料で、変更要件・仲介採用・フェーズ2実装の承認ではない。

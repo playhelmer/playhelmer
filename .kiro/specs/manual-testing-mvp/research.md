@@ -110,7 +110,7 @@ README と e2e の自然言語による操作・検証の考え方を踏まえ�
 
 ### 調査対象と証拠の状態
 
-コード基点は549136f8f9421ea66884b2e1b829bb87e6b3d1f3。GCPから受領した最新実行結果はcf2f72eのexit=1／FAIL_OR_INSUFFICIENT_EVIDENCE。多くのsandbox・通信項目は成功したが、CapBndとbrowser VM:22が旧条件で不合格。v2のGCP結果は未受領。Cloudの単体70件・既存単体129件成功をGCP成立性と混同しない。
+コード基点は549136f8f9421ea66884b2e1b829bb87e6b3d1f3。cf2f72eはexit=1／FAIL_OR_INSUFFICIENT_EVIDENCEで、この旧結果を保持する。ユーザーは2026-12-29の549136f phase1-v2でCandidate全検査PASS・exit=0、Baseline想定どおりexit=1と報告した。Codexによる原本照合は未実施。Cloudの単体70件・既存単体129件成功をGCP成立性と混同しない。
 
 - [GCP実環境の記録台帳](../../../spikes/sandbox-phase1/GCP-RESULTS.ja.md)
 - [要件差分案・四profile・受入トレーサビリティ](evaluation-environment-delta.md)
@@ -139,7 +139,7 @@ README と e2e の自然言語による操作・検証の考え方を踏まえ�
 
 ### 詳細設計へ持ち越す研究項目
 
-- U2（任意Nodeコード）を含む脅威範囲と、C0と同一プロセスに置かない境界。既存の有限テンプレートEncoreと任意コードを区別する。
+- 任意の未信頼Nodeプログラムの汎用サンドボックスはMVP必須範囲外とする方向を要件レビューする。未検証・改変Encoreを実行可能にせず、構造検証済みEncoreと任意Nodeを区別する。既存の有限テンプレートEncoreと任意コードを区別する。
 - IPCの具体的な方式、FD/UDS/peer認証・失効、proc/mount/UID分離、browser/対象コードへの非伝播。network noneはIPC遮断の証明ではない。
 - providerキーをB0に限定する方法。現行fetcherにはAuthorizationが渡り、通常Chromium launchは親環境を継承し得るため、既存実モデル例を安全な新境界として流用しない。
 - standard Playwrightの接続・route.fetch・localhost origin・fixture/reportを維持する環境配線、失敗/abort/usage・接続生成/キー読取/HTTP数の対応。

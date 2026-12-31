@@ -4,7 +4,7 @@
 
 この台帳は本会話で受領したユーザー報告を整理したもの。CodexがGCPへ接続して追試した記録でも、原本ログの代替でもない。未提示の日時・run ID・コンテナID・原本hashを補完しない。過去の失敗を新条件で成功へ変更しない。実装・単体試験の成功、GCPでの個別成功、環境全体の受入、正式MVP測定を区別する。
 
-**フェーズ1全体は未合格。** 現在のコードは549136f8f9421ea66884b2e1b829bb87e6b3d1f3。最新のGCP実行報告はcf2f72eであり、549136fのphase1-v2によるGCP再検証結果は未受領。タスク5.3の正式測定は未実施。この文書化によって状態を進めない。
+**ユーザー報告ではphase1-v2のGCP受入条件は2026年12月29日に成立した。** 対象は549136f8f9421ea66884b2e1b829bb87e6b3d1f3。Codexは原本ログを参照しておらず、独立照合は未実施。タスク5.3の正式測定は未実施。この文書化によって状態を進めない。
 
 ## 共通の報告環境
 
@@ -30,7 +30,7 @@
 | GCP-03 / 1c07dda9cd6b50221c4f95517fe59b92666afeaf | Node試験26件、事前チェック成功。診断コンテナはcreated、AppArmorProfile空欄。他の隔離設定と3件のRO bindは報告どおり。診断コンテナは未起動で削除、終了値0 | 作成時メタデータを実行時適用証拠と扱った検査でbaseline exit=1 | 検証ランナーの問題。ブラウザー実行の合否は未判定 |
 | GCP-04-B / cf2f72e6f701475b26a4e04844330d9728936096 | Node試験42件、作成時構成17項目成功。AppArmor enforce、外側の報告4集合=0、NNP=1、Seccomp=2、Nodeのloopbackと指定外通信遮断成功 | userns probeがOperation not permitted、exit=1。Chromium起動前に停止 | 想定どおりのBaseline比較結果。Candidate全体の合格証拠ではない |
 | GCP-04-C / 同上 | 構成17項目成功。userns probe、sandbox付きChromium、表示、renderer存在、異なるuser/PID/net namespace・UIDマップ・追加Seccomp成功。Node全通信、ブラウザーの外部IPv4/IPv6・メタデータ遮断、外側事後状態の維持成功 | renderer CapBnd=000001ffffffffffで旧条件に不一致。ブラウザーVM:22はERR_UNSAFE_PORT。exit=1、FAIL_OR_INSUFFICIENT_EVIDENCE | 2件の不合格を保持。inode相違をnamespace親子関係の証明にはしない |
-| GCP-05 / 549136f8f9421ea66884b2e1b829bb87e6b3d1f3 | 条件変更と修正は承認済み。phase1-v2実装・再検証手順を用意 | GCP実行結果は未受領。CapInh・GIDマップ・cap_last_cap・PNS連鎖とVM:443の新検査が必要 | 未報告。未実施と断定せず、成功とも扱わない |
+| GCP-05 / 549136f8f9421ea66884b2e1b829bb87e6b3d1f3 | 2026-12-29のユーザー報告：単体70/70 PASS、Baselineは想定どおりexit=1、Candidate全検査PASS・exit=0。renderer PNS連鎖、UID/GIDマップ、追加Seccomp、Node/Chromiumの指定通信遮断、両コンテナ削除を確認 | Codexによる原本照合未実施。run ID、実行時刻、各生値、原本保存先・hash、image digestは未提示 | phase1-v2受入条件成立とのユーザー報告。正式5.3やPetclinic統合の成功ではない |
 
 GCP-01のカーネルログtrap int3と、以前VM本体のunshareで確認したAppArmor sys_admin拒否は別の観測。前者だけから拒否元を確定しない。
 
@@ -53,7 +53,7 @@ phase1-v2は [ACCEPTANCE-v2](ACCEPTANCE-v2.ja.md) に固定。旧ログへ追加
 
 549136fのCloud確認はフェーズ1 Node試験70件、既存単体129件、構文・型・差分チェック成功。Cloudのkernel 6.18.64／Docker 29.9.2 rootlessはGCPと異なる。readonly lsnsのJSON取得を確認したが、GCP rendererのPNS連鎖取得は証明していない。
 
-未達項目はv2のGCP成立性、Petclinic fixture統合、既存起動経路のsandbox設定、独立出力の新環境での実行、再ビルド・再現性、モデル仲介設計、正式MVP測定。スモークの固定ページをPetclinic試験の成功に読み替えない。
+未達項目はv2 GCP原本の独立照合、Petclinic fixture統合、既存起動経路のsandbox設定、独立出力の新環境での実行、再ビルド・再現性、モデル仲介設計、正式MVP測定。スモークの固定ページをPetclinic試験の成功に読み替えない。
 
 ## 今後の証拠の対応付け
 

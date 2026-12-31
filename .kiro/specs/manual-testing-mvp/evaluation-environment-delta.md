@@ -6,7 +6,7 @@
 
 承認済みの技術スパイクとphase1-v2受入条件は維持する。新しいモデル通信仲介は候補であり未採用。以下のER-IDは評価環境の契約候補の識別子で、正式製品要件番号の追加ではない。次の要件差分レビューで採否を決め、その後に設計、タスク、実装の順で承認を得る。
 
-記録の基点は549136f8f9421ea66884b2e1b829bb87e6b3d1f3。[GCP台帳](../../../spikes/sandbox-phase1/GCP-RESULTS.ja.md) の最新報告はcf2f72eのFAIL。v2 GCP結果は未受領。
+記録の基点は549136f8f9421ea66884b2e1b829bb87e6b3d1f3。[GCP台帳](../../../spikes/sandbox-phase1/GCP-RESULTS.ja.md) ではcf2f72eのFAILを維持し、2026-12-29の549136f phase1-v2合格をユーザー報告として新規記録。Codexは原本未確認。
 
 ## 2. 既存の約束と今回の差分
 
@@ -77,7 +77,7 @@ EA-IDは将来の受入試験候補で、テストファイルを追加済みと
 | ER-01/13、D-07 | 4.1〜4.5、task 5.3 | EA-01 profile/版/原本対応、旧FAIL不変、新runの欠測記録 | GCP台帳・v2・VALIDATIONあり。正式5.3は未実施 |
 | ER-02/03、D-01 | 6.1/6.3、task 1.4・5.2、designブラウザー操作境界 | EA-02 raw Node/browserで外部拒否とlo:18765/別ポートの到達性を別観測。routeを外した試験で新保証を明示 | network.mjs／旧spikes/network.ts最終別ポート拒否は同等でない。新fixtureでの別ポート観測は未実装 |
 | ER-04、D-02 | 6.1〜6.4、task 1.4/5.2 | EA-03 origin/method/payload/Locationのガード、SW遮断、Worker/WS等の前提違反時停止と観測限界、routeなしの環境試験を分離 | 既存Petclinic統合・openai-model単体を新profileで再実証する必要 |
-| ER-05、D-02 | designの実行環境前提、4.3、task 1.4 | EA-04 phase1-v2の外側/renderer/PNS/mask/SSHとHTTPS別検査、証拠欠落の停止 | evidence/namespace-proof/network/isolationのNode試験あり。549136f GCP結果は未受領 |
+| ER-05、D-02 | designの実行環境前提、4.3、task 1.4 | EA-04 phase1-v2の外側/renderer/PNS/mask/SSHとHTTPS別検査、証拠欠落の停止 | evidence/namespace-proof/network/isolationのNode試験あり。549136f GCP合格はユーザー報告済み。原本未確認 |
 | ER-06/07、D-03/04 | 6.2/6.4、task 5.2の再検証 | EA-05 非認可browser/Java/untrusted Nodeからbroker到達・FD/キー取得を試み拒否。偽run/operation/宛先/リプレイ拒否でprovider呼出0 | 未実装。詳細設計レビューが必要 |
 | ER-08、D-04 | 6.2/6.4、task 1.5/3.1/5.2 | EA-06 strict DTO・入力範囲・認証値非ログ、ページ指示やURL変形でもprovider設定不変 | 既存openai-model単体は部分証拠。IPC／主体隔離の証拠ではない |
 | ER-09、D-03 | 2.2/2.3、task 3.4/3.5/4.3/5.3 | EA-07 AI無効時のhit/欠落/停止と、AI有効でも有効Encoreだけで完遂した場合は接続生成/credential read/HTTP全0。AI有効の欠落/停止からの許可された引継ぎは正しく呼出を計上する対照試験 | 既存lazy接続回帰を維持。仲介側でも照合する試験が未実装 |
@@ -90,9 +90,11 @@ EA-IDは将来の受入試験候補で、テストファイルを追加済みと
 
 ## 7. 次の段階承認と未解決事項
 
+2026-12-29のGCP合格報告、任意未信頼NodeのMVP範囲外の方向、2-A/2-B独立分割と正式5.3の依存は [再レビュー案](phase2-review-split.md) を参照。仲介の詳細設計確定前でも、2-Aは別途承認後に独立して進める候補とする。
+
 1. 要件差分レビュー：ER-01〜13の採否、lo内の到達許容と旧port制限の扱い、未信頼コードの範囲、四profileの条件を確認する。今回の文書化承認を、この採用承認に流用しない。
 2. 要件採用後の詳細設計レビュー：接続方式、OS主体・proc/FD/mountの分離、モデル/ブラウザー両チャネル、credentialの出入り、失敗・予算・計測、互換性を固定する。モデル仲介の正式採用はこのレビュー後。
 3. 設計採用後に実装タスクと受入計画変更を作成・承認する。spec.jsonの承認メタデータは変更差分の段階を明示して更新し、古いapproved=trueを新案の承認と扱わない。自動承認フラグは使わない。
-4. 別途フェーズ2実装の承認を得る。実モデル費用・API実行、ホスト設定変更、push/PR/マージはそれぞれ別の承認対象。正式測定の条件は開始前に固定する。
+4. 2-Aと2-Bのタスク・実装は別々に承認を得る。正式5.3は両者の統合完了後とする。実モデル費用・API実行、ホスト設定変更、push/PR/マージはそれぞれ別の承認対象。正式測定の条件は開始前に固定する。
 
-未解決：v2 GCP原本、選択する保証profile、broker接続/認可と脅威範囲、標準Playwrightの跨境界接続互換性、既存実モデル例の環境非伝播、独立出力依存、測定条件。これらが未決の間は仲介の不正利用防止を実証済みと記録しない。
+未解決：v2 GCP原本の独立照合、選択する保証profile、broker接続/認可と脅威範囲、標準Playwrightの跨境界接続互換性、既存実モデル例の環境非伝播、独立出力依存、測定条件。これらが未決の間は仲介の不正利用防止を実証済みと記録しない。
