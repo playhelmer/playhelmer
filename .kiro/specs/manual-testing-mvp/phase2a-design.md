@@ -30,7 +30,7 @@ loopback全許可は採用済み環境差分であり、旧iptablesの18765限�
 
 ホスト操作は `prepare` と `run` に分ける。prepareはgit HEAD・差分・未追跡の有無を報告し、ユーザーが選択したスナップショットを専用ディレクトリへ作る。未コミット変更を勝手に破棄しない。評価runにはHEADとスナップショットhash、dirty状態を記録し、正式比較前の固定版ではdirtyを拒否する。秘密・.git・node_modules・.env・モデルキー・既存成果物を除外。未追跡ファイルの取り扱いは明示的な含有リストとmanifestで記録し、曖昧なら停止する。原作業ツリーはROであり、開発の編集・依存更新は通常環境で行う。
 
-依存はprepare時にlockfileから `npm ci`、固定browserの取得、Petclinic固定commitのJARビルドを行い、hashと元をmanifestへ記録する。評価中はインストール・ダウンロードを禁止。RO node_modules/browser/JARとROスナップショット、専用tmpfs、専用shmを使う。書込み先はrun毎の専用ディレクトリだけとし、既存キャッシュを読む再演では対象revisionを事前に検証しRO入力として渡し、更新は別runの出力へ書く。Docker bindのUID/GID書込み可否は事前確認し、権限緩和やホスト全体のchmodをしない。出力先のシンボリックリンク・親ディレクトリ・既存run衝突を拒否し、失敗時も他runを上書きしない。
+依存はprepare時にlockfileから `npm ci`、固定browserの取得、Petclinic固定commitのJARビルドを行い、hashと元をmanifestへ記録する。評価中はインストール・ダウンロードを禁止。RO node_modules/browser/JARとROスナップショット、専用tmpfs、専用shmを使う。書込み先はrun毎の専用ディレクトリだけとし、既存Encoreを検証した後、必要最小限の資産をrun専用の書込み可能なartifactRootへコピーし、そのコピーを読み書きに使う。Docker bindのUID/GID書込み可否は事前確認し、権限緩和やホスト全体のchmodをしない。出力先のシンボリックリンク・親ディレクトリ・既存run衝突を拒否し、失敗時も他runを上書きしない。
 
 CLI案： `node scripts/evaluation/run-offline.mjs --mode smoke|fixture|replay|export --input <snapshot-manifest> --output <new-run-dir>`。固定のmodeだけを許可し、未検証の任意コマンドを受けない。作成前にSecurityOptions・hash・mount・imageを検証、実行前にAppArmor enforce、NNP、capabilitiesとsandbox条件を確認。stdout/stderr・Playwright report/trace・RunResult・Encoreを各runディレクトリへ保存。secret/raw環境やSeccomp全文はログへ書かない。中断・timeout時は所有コンテナだけ削除し、終了値と回収失敗を記録する。対象のJAR/既存コンテナやユーザーファイルを削除しない。
 
@@ -42,7 +42,7 @@ AI無効と有効Encore完遂では接続生成、キー読取、HTTP要求の�
 
 ## 独立エクスポート
 
-生成側の `src/petclinic/export.ts` は既存run-isolated素材を生成している。2-A案では、通常利用者の既存exportを自動変更せず、明示的な再出力時にversion付き独立素材と説明を生成する。独立先には標準Playwright、固定JAR/JDK、browserと必要な評価コンテナ素材だけを同梱／明示し、PlayHelmer、元repo、broker、モデル認証を実行依存にしない。clean作業領域で入力セットとhashを確認し、通常Playwrightで期待結果・不一致時失敗・登録件数・teardownを試験。生成物の全hashを再演前後と再export前後で比較する。Docker未使用の通常独立経路を継続するか、評価profile専用素材を付加するかは利用者互換性を保つ設計として、実装前のタスク分解時に具体化する。旧18765保証の喪失を独立先にも明記する。
+生成側の `src/petclinic/export.ts` は既存run-isolated素材を生成している。2-A案では、通常利用者の既存exportを自動変更せず、明示的な再出力時にversion付き独立素材と説明を生成する。独立先には標準Playwright、固定JAR/JDK、browserと必要な評価コンテナ素材だけを同梱／明示し、PlayHelmer、元repo、broker、モデル認証を実行依存にしない。clean作業領域で入力セットとhashを確認し、通常Playwrightで期待結果・不一致時失敗・登録件数・teardownを試験。生成物の全hashを再演前後と再export前後で比較する。Docker不要の従来のnpm testと起動素材を維持し、評価profileは別途明示選択する。旧18765保証の喪失を独立先にも明記する。
 
 ## ファイル計画（案）
 
@@ -68,10 +68,58 @@ AI無効と有効Encore完遂では接続生成、キー読取、HTTP要求の�
 | ER-12、5.3/5.4/5.5 | clean exportにPlayHelmer/仲介/キーなし、正負の実行・hash不変・必要セットアップ明示 |
 | 開発体験 | clean/dirty/untracked・依存更新後のsnapshot差、RO入力、成果物取得、権限不一致、run衝突、強制停止とcleanup |
 
-Node単体・設定検証・既存 `npm run check` / `npm run test:unit` に加え、固定browser・fixture・独立exportの統合を行う。Cloudで可能な静的/mock検査とGCPの実コンテナ検査を別記。GCPでは新規run IDでphase1-v2ゲート、fixture/replay/export、lo別portの保証差、キー不在とゼロ計数、終了後のcontainer/fixture回収、再ビルド2回のdigestと依存・browser/JAR hashを照合する。digest不一致なら原因を説明し再現性未達とする。実モデルは呼ばない。
+Node単体・設定検証・既存 `npm run check` / `npm run test:unit` に加え、固定browser・fixture・独立exportの統合を行う。Cloudで可能な静的/mock検査とGCPの実コンテナ検査を別記。GCPでは新規run IDでphase1-v2ゲート、fixture/replay/export、lo別portの保証差、キー不在とゼロ計数、終了後のcontainer/fixture回収、再ビルド2回のdigestと依存・browser/JAR hashを照合し、差異は後述の条件で判定する。実モデルは呼ばない。
 
 ## 再ビルド・残存課題
 
 現Dockerfileのbase tag・aptリポジトリは不変digest／snapshotに固定されておらず、現状の完全再現性は未検証。base digest・OS package snapshot・Node/JDK配布物hash・npm lock・browser/JAR hashをビルドmanifestに固定する変更を設計対象とするが、実際に利用可能なsnapshot・ダウンロード出典とライセンスは実装前に確認する。ユーザーが依存を更新する際は通常開発のlockfile変更をsnapshot化し、旧runとは別profileとして再受入する。実行中のnetwork noneを維持するため準備・ビルド時のネットワークとは分ける。
 
 GCP raw logsは未照合だがユーザーは549136fのv2 PASSを報告済み。PNS取得は環境により拒否され得る。その場合は証拠不足で停止。host writable outputの悪用・欠損、UID変換、artifactサイズ制限、Playwright実引数やfixture teardown、独立素材の依存は未検証。モデル仲介を使うLIVE profileは2-Bで別レビューし、2-Aの成否に依存させない。正式タスク5.3は両統合後に別承認。
+
+## レビュー反映：Encoreのrun専用artifactRoot
+
+既存のfixtures、replay-reporter、replay-publisherは同じartifactRootを共有する。この契約を保つため、共通コアのAPIやroot分割は追加しない。ホストの信頼された準備処理は、元rootを評価コンテナへマウントせず読み取り専用入力として扱い、固定したscopeから導いたkeyに対し `replay/<key>/active.json` と `replay/<key>/revisions/<revisionId>.json` のみを新規run専用RW領域の同じ相対位置へ通常コピーする。revision内にcandidate・sourceResult・publicationBasis・scopeが含まれる。元のruns/candidates/lockや関係ないrevisionをコピーせず、hardlink・symlink・特殊ファイルを拒否する。
+
+コピー前に既存ReplayPublisher.readActive/readRevisionとvalidateReplayCandidateを明示的に実行し、key・revision ID・source run・公開根拠・candidate・契約とhashを検証する。fixtureはreadActiveエラーをcatchしてcache missにするため、その動作に依存せず、事前検証が失敗した時点で起動を止める。project・specPath・testPath・environmentProfileを固定し、変更によるkey不一致を拒否する。読み取り前後に元pointerとrevisionのhashを再読し、コピー先も再検証する。変更・消失・不一致・安全なスナップショットを得られないfilesystemでは停止する。エクスポート用は明示したrevisionをreadRevisionで検証する。
+
+コピー先の `.playhelmer` を `PLAYHELMER_TEST_ARTIFACTS` に指定し、fixture・reporter・publisher・run証跡を同じrootで読み書きする。必要なディレクトリをUID/GIDに合う0700で作成し、publisherのlock・stale base拒否・元runとPlaywright actual/expected双方の成功・candidate再検証・atomic pointerの既存契約を維持する。run内の公開はコピー先だけへ反映し、元rootへ自動promotionしない。run毎にroot・lock・証跡を分け、元pointerと対象revision hashをrun後に再確認する。不一致は環境障害として保持する。run間・元rootへの成果物採用は別途レビューと競合制御が必要。
+
+controlled modelによる固定応答を使ったEncore準備は独立した事前runとし、run ID、接続／stub計数、構造検証、publication結果、revision IDを記録する。そこから成功公開された指定revisionだけを、新規H2を使う別の再演runへ検証コピーする。再演runはAI無効または有効Encoreのみ完遂とし、接続生成・キー読取・HTTP要求をrun毎に0と検証する。準備runをゼロ呼出再演と数えず、実providerを呼ばない。
+
+## レビュー反映：評価run自体のChromium実効証拠
+
+事前phase1スモークは入口条件に留める。評価専用fixtureは実際に使用するbrowser/contextの作成直後、対象操作より先に同一browserのCDP `SystemInfo.getProcessInfo` からbrowser PIDと全renderer PIDを取得し、container ID・評価run ID・image/policy hash・ブラウザー実行ファイルhash・起動引数・PID開始時刻を対応付ける。無害なlocalhostページでrendererを生成してから、同じ非root・既存権限の観測器が外側と各rendererのuser/PID/net namespace、NS_GET_PARENT由来PNS連鎖、UID/GID map、CapPrm/Eff/Inh/Bnd/Amb、NNP、追加Seccompをphase1-v2の条件で確認する。renderer生成・交代を監視し、新rendererが評価対象を処理する前に同様に検査する。PID開始時刻・namespace・mapを前後採取し、消失・変化・識別曖昧を拒否する。
+
+評価対象Pageへの遷移・操作を有効にする前に証拠が揃わなければ、失敗または証拠不足としてcontext/browserを破棄する。実行中に未検証renderer、監視喪失、PNS EACCES、無効化引数、観測不一致が発生した場合も後続操作を止めて証跡を保持する。既存操作ガードと送信収束は解除しない。検査のためのptrace・Capability・AppArmor/Seccomp緩和は行わない。起動設定と事前スモーク成功のみで評価browserの実効性を合格にしない。
+
+**設計上の検証ゲート**：Playwright標準fixtureが新rendererの対象コンテンツ処理を検査完了まで遅延できるか、CDP PIDと/procの対応、プロセス寿命全体の監視と停止を、非root・既存権限で実証する必要がある。保証できない場合は推測して合格にせず、評価runを停止して設計レビューへ戻す。
+
+## レビュー反映：独立出力の互換性とprofile
+
+標準Playwright spec・config・シナリオ・Petclinic起動素材を製品資産とし、既存のDocker不要の `npm test` と `scripts/run-isolated.sh` の意味を維持する。Docker/GCP・PlayHelmer・モデル仲介・credentialを標準実行の必須依存にしない。明示的な再export時に、評価専用profileの起動素材を別ディレクトリへ任意追加し、利用者が明示選択する。通常profileに新しいDocker起動を暗黙適用しない。profile別READMEに必要Node/JDK/JAR/browser、環境依存、sandbox設定・確認方法、旧18765限定と評価profileのloopback全許可の差を明記する。評価profile側ではchromiumSandbox:trueを適用し、実効検査不能なら停止。再export前の既存成果物は変更しない。Dockerなし標準経路と評価profile経路を別のclean環境で正常・期待値不一致・hash固定・キー／仲介非依存について検証する。
+
+## レビュー反映：snapshot・成果物・再現性
+
+snapshotは追跡済みの評価対象source/config/scripts/lockfileと、ユーザーが明示した未追跡必要ファイルのallowlistを含む。保存済みdirty作業ツリーを評価できるよう実ファイル内容・個別hash・HEAD・dirty・未追跡選択・除外をmanifestへ記録。作成中の変更は停止。.git、.env、秘密・認証ファイル、node_modules、browser cache、既存成果物、socket・symlink・特殊ファイルは明示リストでも含めない。秘密候補の検査は完全な証明ではなく、内容の人手確認が必要。正式比較でdirtyを拒否し、開発評価とは別扱いにする。
+
+成果物はrun ID毎の新規ディレクトリだけをRW mount。入力RO、権限0700、該当コンテナUID/GIDでの事前write試験、path重複・symlink・既存run拒否を必須とする。初期上限は成果物2 GiB、tmpfs 512 MiB、shm 256 MiB、メモリ2 GiB、PID 256、CPU 2の案。filesystem quota等で成果物上限を強制できない環境は開始せず、ホスト全体の権限変更は行わない。容量超過・write失敗は環境障害。終了時は所有containerと一時領域を回収し、run成果物は閲覧用に保持する。既存ユーザー資産・他runは削除しない。UID変換やquotaのGCP対応は要実証。
+
+MVPの再現性は固定依存、実行環境の識別、安全条件と受入試験結果の再現を必須とし、バイト単位の完全再現ビルドとは分ける。2回のbuildでbase digest、OS package・取得元、Node/JDK、lockfile、browser/JAR hash、build設定・image digestを記録。digest/JAR差は一旦保留し、原因・入力差・実行条件と安全性・テスト結果への影響を調査して判断者と根拠を記録する。原因不明、依存や安全条件の差、結果が再現しない場合は拒否。タイムスタンプ等による無害な差と検証でき、固定依存と安全条件・結果が一致する場合はレビュー後に許容可否を判断する。
+
+## 追加回帰・GCP受入
+
+1. コピー前後にrevision変更・欠落・scope違い・symlink・並行更新を与え開始拒否。コピー先のpublisher条件、元hash不変、同時run分離、元への非promotionを確認。
+2. controlled準備と再演を別run・別H2で実行し、生成元revisionと再演結果を結ぶ。再演では3カウンター0、欠落/停止は判定不能。
+3. 実評価browserのPID/starttimeと全renderer証拠をrun/containerへ紐付け、PNS欠落・renderer交代・PID再利用・条件不一致・monitor停止では操作前／継続前に停止する。既存権限で証明できなければ未合格。
+4. 独立exportのDocker不要の従来経路と明示選択profileをclean環境で実行し、正負の結果・setup・sandbox・hash・依存とlo保証差を確認。
+5. 保存済みdirty/未追跡allowlist、秘密除外、source変更競合、UID書込み拒否、quota非対応・超過、cleanupと証跡保持を確認。
+6. 同一固定入力で2回再buildし、依存・環境・安全条件・試験結果を比較。digest/JARの差異は原因と影響を記録し、説明可能な差のみレビュー後に判断。2-Bや実APIを要求しない。
+
+## 独立レビューの指摘と実装着手ゲート
+
+独立レビューの判定は **NO-GO**。本文は設計レビュー用であり、以下の解決を実績として扱わない。
+
+1. renderer生成から対象コンテンツ処理までの待機をCDP列挙・事後監視だけでは保証できない。対象操作前・各新rendererのコンテンツ処理前に既存権限で検査完了を強制する具体機構は未確定。まず候補機構の設計と、iframe/OOPIF・renderer交代・事前通信・監視切断を含む、外部操作が起きる前に停止できることの技術検証計画を提示する。技術検証の実施自体も別途承認する。保証が成立しなければ2-Aの評価runを開始せず、採用条件の変更はユーザーの再承認を必要とする。
+2. `readActive`/`readRevision` は構造・digest整合を検査するが、publishの全適格条件を再検証するという保証はない。hashは真正性を証明しない。元revisionは信頼された管理者が選択した出典と期待hashをrun外の信頼されたmanifestに固定する。コピー前後に既存検証を行い、さらにPlaywright actual/expected status、PlayHelmer verdict、source run・候補・publicationBasisとrevisionの対応などpublish時と同等の公開適格条件を明示再検証する。tenant/project/specPath/testPath/environmentProfile/formatVersion/targetVersionを含む全scopeとkeyを固定し照合する。信頼済みmanifestの作成・保護、現行データから公開条件を再検証できるかは未確定。必要な証拠が保存されていない、または信頼された出典と結び付けられない場合は実行しない。共通APIに変更が必要と判明した場合は代替案とともに再レビューする。
+
+quotaとUID/GIDの実現可能性もGCPでは未確認。独立レビューでrun別root・元root非promotion、既存export経路維持、容量制限不能時の停止、再ビルド差異の個別判断は方向として妥当と評価されたが、実装可能性の証明ではない。

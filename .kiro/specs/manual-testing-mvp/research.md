@@ -152,3 +152,7 @@ README と e2e の自然言語による操作・検証の考え方を踏まえ�
 ### 2-A設計の追記（承認待ち）
 
 `kiro-spec-design` のintegration discovery・synthesis・review gateを参照。既存run-fixture-integration.shはisolated.shに依存し、評価スモークrun.mjsは固定コマンド専用、exportは独自isolated素材を出力する。共通課題は実行profileと入力・出力・証拠の固定であり、汎用ジョブ基盤やモデル仲介を2-Aに導入しない。Docker/Playwrightの既存機能とphase1診断を使い、限定modeの評価用runnerとsnapshotだけを新設する候補。snapshotのdirty/未追跡、認証除外、独立exportの既存利用者互換性、RO/writable mountのUID、再ビルド時のbase digest/apt snapshotと配布hashは未実証。詳細は [2-A設計案](phase2a-design.md)。設計・タスク承認前に実装しない。
+
+### 2-A独立レビュー：実装着手不可
+
+ユーザー指摘に対応し、共有artifactRootのrun別コピー、評価browserの実効証拠、独立export profile、容量・再現性差異の設計を具体化した。独立レビューは、rendererの対象処理前の検査強制と、revisionの真正性／公開適格性を既存保存データから再検証できるかを未解決の重要課題としてNO-GOとした。[レビュー記録](phase2a-independent-review.md)と[設計案](phase2a-design.md)に反映。実装・追加技術検証の承認は含まない。
