@@ -61,7 +61,7 @@ AI無効と有効Encore完遂では接続生成、キー読取、HTTP要求の�
 
 | 要件 | 2-Aで確認する具体条件 |
 | --- | --- |
-| ER-01/02/05/13、既存4.3/4.5 | phase1-v2の固定条件、image/入力hash、非root・outer全cap0・NNP・AppArmor・renderer条件、失敗保持・cleanup。実データの前に証拠を確認 |
+| ER-01/02/05/13、既存4.3/4.5 | phase1-v2の固定条件、image/入力hash、非root・outer全cap0・NNP・AppArmor・renderer条件、失敗保持・cleanup。対象操作前の初回証拠と実行中の定期観測を確認（全rendererの事前制御は対象外） |
 | ER-03/04、6.1〜6.4、task1.4/5.2 | lo全許可を実測し18766遮断とは表示しない。routeと環境境界を別検査。許可外origin/Location・書込み/送信重複・SW/Worker/WSの前提違反を既存観測範囲で検査し停止 |
 | ER-09/10、2.2/2.3 | AI無効hit/欠落/停止とAI有効Encore完遂の接続生成・キー読取・HTTP全0。失敗時fallback禁止 |
 | ER-11、5.1/5.2 | 既存Page同一性、fixture生成/破棄、reporter、通常テスト共存と依存境界 |
@@ -80,19 +80,19 @@ GCP raw logsは未照合だがユーザーは549136fのv2 PASSを報告済み。
 
 既存のfixtures、replay-reporter、replay-publisherは同じartifactRootを共有する。この契約を保つため、共通コアのAPIやroot分割は追加しない。ホストの信頼された準備処理は、元rootを評価コンテナへマウントせず読み取り専用入力として扱い、固定したscopeから導いたkeyに対し `replay/<key>/active.json` と `replay/<key>/revisions/<revisionId>.json` のみを新規run専用RW領域の同じ相対位置へ通常コピーする。revision内にcandidate・sourceResult・publicationBasis・scopeが含まれる。元のruns/candidates/lockや関係ないrevisionをコピーせず、hardlink・symlink・特殊ファイルを拒否する。
 
-コピー前に既存ReplayPublisher.readActive/readRevisionとvalidateReplayCandidateを明示的に実行し、key・revision ID・source run・公開根拠・candidate・契約とhashを検証する。fixtureはreadActiveエラーをcatchしてcache missにするため、その動作に依存せず、事前検証が失敗した時点で起動を止める。project・specPath・testPath・environmentProfileを固定し、変更によるkey不一致を拒否する。読み取り前後に元pointerとrevisionのhashを再読し、コピー先も再検証する。変更・消失・不一致・安全なスナップショットを得られないfilesystemでは停止する。エクスポート用は明示したrevisionをreadRevisionで検証する。
+コピー前に既存ReplayPublisher.readActive/readRevisionとvalidateReplayCandidateを明示的に実行し、key・revision ID・source run・candidate・契約とhashの構造整合を検証する。これらだけでは公開適格性や信頼出典の証明にならず、後述の管理された準備runの証拠を別途照合する。fixtureはreadActiveエラーをcatchしてcache missにするため、その動作に依存せず、事前検証が失敗した時点で起動を止める。project・specPath・testPath・environmentProfileを固定し、変更によるkey不一致を拒否する。読み取り前後に元pointerとrevisionのhashを再読し、コピー先も再検証する。変更・消失・不一致・安全なスナップショットを得られないfilesystemでは停止する。エクスポート用は明示したrevisionをreadRevisionで検証する。
 
 コピー先の `.playhelmer` を `PLAYHELMER_TEST_ARTIFACTS` に指定し、fixture・reporter・publisher・run証跡を同じrootで読み書きする。必要なディレクトリをUID/GIDに合う0700で作成し、publisherのlock・stale base拒否・元runとPlaywright actual/expected双方の成功・candidate再検証・atomic pointerの既存契約を維持する。run内の公開はコピー先だけへ反映し、元rootへ自動promotionしない。run毎にroot・lock・証跡を分け、元pointerと対象revision hashをrun後に再確認する。不一致は環境障害として保持する。run間・元rootへの成果物採用は別途レビューと競合制御が必要。
 
 controlled modelによる固定応答を使ったEncore準備は独立した事前runとし、run ID、接続／stub計数、構造検証、publication結果、revision IDを記録する。そこから成功公開された指定revisionだけを、新規H2を使う別の再演runへ検証コピーする。再演runはAI無効または有効Encoreのみ完遂とし、接続生成・キー読取・HTTP要求をrun毎に0と検証する。準備runをゼロ呼出再演と数えず、実providerを呼ばない。
 
-## レビュー反映：評価run自体のChromium実効証拠
+## 再提案：評価run自体のChromium実効証拠（承認待ち）
 
-事前phase1スモークは入口条件に留める。評価専用fixtureは実際に使用するbrowser/contextの作成直後、対象操作より先に同一browserのCDP `SystemInfo.getProcessInfo` からbrowser PIDと全renderer PIDを取得し、container ID・評価run ID・image/policy hash・ブラウザー実行ファイルhash・起動引数・PID開始時刻を対応付ける。無害なlocalhostページでrendererを生成してから、同じ非root・既存権限の観測器が外側と各rendererのuser/PID/net namespace、NS_GET_PARENT由来PNS連鎖、UID/GID map、CapPrm/Eff/Inh/Bnd/Amb、NNP、追加Seccompをphase1-v2の条件で確認する。renderer生成・交代を監視し、新rendererが評価対象を処理する前に同様に検査する。PID開始時刻・namespace・mapを前後採取し、消失・変化・識別曖昧を拒否する。
+事前phase1-v2スモークは入口条件であり、評価ブラウザーの証拠ではない。Dockerのnetwork none・外側全Capability 0・NNP・AppArmor・候補SeccompとChromium標準サンドボックスを維持。評価専用fixtureは実使用browserを識別し、container/run ID、browser PIDと開始時刻、image/policy/実行ファイルhash、実起動引数を紐付ける。対象操作前に無害なページでrendererを作り、CDP列挙と `/proc` を候補として使用し、ブラウザーとの対応が確認できたrendererを少なくとも1つ検査する。PID・開始時刻・観測時刻・対象との対応根拠、user/PID/net namespace、NS_GET_PARENTによるPNS連鎖、UID/GID map、Prm/Eff/Inh/Bnd/Amb、NNP、追加Seccompを記録し、phase1-v2のrenderer条件を適用する。外側のInhを含む全Capability 0も維持する。CDPが必ず全rendererやPageとの関係を提示するとは仮定しない。
 
-評価対象Pageへの遷移・操作を有効にする前に証拠が揃わなければ、失敗または証拠不足としてcontext/browserを破棄する。実行中に未検証renderer、監視喪失、PNS EACCES、無効化引数、観測不一致が発生した場合も後続操作を止めて証跡を保持する。既存操作ガードと送信収束は解除しない。検査のためのptrace・Capability・AppArmor/Seccomp緩和は行わない。起動設定と事前スモーク成功のみで評価browserの実効性を合格にしない。
+評価開始時、操作の区切り、実行中は最大1秒間隔、終了前に同じbrowserの観測可能なrenderer集合を採取し、新たに観測されたrendererを同条件で検査する。監視処理が停止・期限超過、browserのIDやPID開始時刻が変化、期待するrendererを識別できない、必要な `/proc` /PNSが読めない、観測中のPIDが消失し安定した証拠を取れない、又は条件不一致なら以降の操作を止め、失敗／証拠不足として記録する。途中で観測したrendererが既に正常に終了したことをPID開始時刻と直前の完全証拠で確認できる場合のみ正常な終了として記録する。観測の競合を解消できない場合は停止。停止までに既に実施された操作は取り消せない。
 
-**設計上の検証ゲート**：Playwright標準fixtureが新rendererの対象コンテンツ処理を検査完了まで遅延できるか、CDP PIDと/procの対応、プロセス寿命全体の監視と停止を、非root・既存権限で実証する必要がある。保証できない場合は推測して合格にせず、評価runを停止して設計レビューへ戻す。
+時点サンプリングの間に生まれて消えるrendererや、検査前の処理・通信、未観測のフレームを保証できない。全rendererの処理開始前の個別制御・全寿命にわたる完全網羅はMVP必須範囲外とする**受入条件の変更案**であり、ユーザー承認待ち。観測した各対象の証拠不足を成功扱いせず、事前gateや設定値だけで成功としない。1秒の頻度とPage/PID対応、実行時停止の実現可能性は未検証であり、[限定スパイク計画](phase2a-spike-plan.md)で確認する。検査のための権限追加や安全機構の緩和は行わない。
 
 ## レビュー反映：独立出力の互換性とprofile
 
@@ -110,16 +110,17 @@ MVPの再現性は固定依存、実行環境の識別、安全条件と受入�
 
 1. コピー前後にrevision変更・欠落・scope違い・symlink・並行更新を与え開始拒否。コピー先のpublisher条件、元hash不変、同時run分離、元への非promotionを確認。
 2. controlled準備と再演を別run・別H2で実行し、生成元revisionと再演結果を結ぶ。再演では3カウンター0、欠落/停止は判定不能。
-3. 実評価browserのPID/starttimeと全renderer証拠をrun/containerへ紐付け、PNS欠落・renderer交代・PID再利用・条件不一致・monitor停止では操作前／継続前に停止する。既存権限で証明できなければ未合格。
+3. 実評価browserと各観測rendererのPID/starttime・観測時刻と証拠をrun/containerへ紐付ける。初回証拠欠落、PNS欠落・PID再利用・観測中の不安定・条件不一致・monitor停止は操作前／継続前に停止する。短命renderer等の未観測範囲は明示する。
 4. 独立exportのDocker不要の従来経路と明示選択profileをclean環境で実行し、正負の結果・setup・sandbox・hash・依存とlo保証差を確認。
 5. 保存済みdirty/未追跡allowlist、秘密除外、source変更競合、UID書込み拒否、quota非対応・超過、cleanupと証跡保持を確認。
 6. 同一固定入力で2回再buildし、依存・環境・安全条件・試験結果を比較。digest/JARの差異は原因と影響を記録し、説明可能な差のみレビュー後に判断。2-Bや実APIを要求しない。
 
-## 独立レビューの指摘と実装着手ゲート
+## 9f76eefの独立レビューと再整理
 
-独立レビューの判定は **NO-GO**。本文は設計レビュー用であり、以下の解決を実績として扱わない。
+[前回レビュー](phase2a-independent-review.md)のNO-GO記録は維持する。当時必須とした各rendererの処理前個別制御について、今回は上記の時点観測へ範囲を見直す案を提示する。これは既存承認を自動変更するものではなく、ユーザーの受入条件承認待ち。残る技術的な実現性・必要証拠はスパイクで確認し、その実施も別承認とする。
 
-1. renderer生成から対象コンテンツ処理までの待機をCDP列挙・事後監視だけでは保証できない。対象操作前・各新rendererのコンテンツ処理前に既存権限で検査完了を強制する具体機構は未確定。まず候補機構の設計と、iframe/OOPIF・renderer交代・事前通信・監視切断を含む、外部操作が起きる前に停止できることの技術検証計画を提示する。技術検証の実施自体も別途承認する。保証が成立しなければ2-Aの評価runを開始せず、採用条件の変更はユーザーの再承認を必要とする。
-2. `readActive`/`readRevision` は構造・digest整合を検査するが、publishの全適格条件を再検証するという保証はない。hashは真正性を証明しない。元revisionは信頼された管理者が選択した出典と期待hashをrun外の信頼されたmanifestに固定する。コピー前後に既存検証を行い、さらにPlaywright actual/expected status、PlayHelmer verdict、source run・候補・publicationBasisとrevisionの対応などpublish時と同等の公開適格条件を明示再検証する。tenant/project/specPath/testPath/environmentProfile/formatVersion/targetVersionを含む全scopeとkeyを固定し照合する。信頼済みmanifestの作成・保護、現行データから公開条件を再検証できるかは未確定。必要な証拠が保存されていない、または信頼された出典と結び付けられない場合は実行しない。共通APIに変更が必要と判明した場合は代替案とともに再レビューする。
+Encoreは任意の既存資産の真正性基盤を作らず、管理されたcontrolled model準備runで新規公開した資産に限定する。信頼ホストの実行者が同一runから直接、Reporterの終了と `runs/<runId>/publication.json` の保存済みpublished・revision/candidate（`recordSaved` の直接値が観測できなければ推測しない）、Playwright actual/expected双方・PlayHelmer verdict・source evidenceを照合し、全scope、キー、run/revision/candidate、対象の証跡とhashをホストのアクセス制限されたrun外manifestへ固定する。activeの存在や終了値0のみでは不十分で、recordSaved=false、保存欠落、scope/出典不一致は停止する。保存情報だけで公開条件を再確認できない場合も停止し、追加情報の取得方法をレビューする。
 
-quotaとUID/GIDの実現可能性もGCPでは未確認。独立レビューでrun別root・元root非promotion、既存export経路維持、容量制限不能時の停止、再ビルド差異の個別判断は方向として妥当と評価されたが、実装可能性の証明ではない。
+構造検証はcandidate/コード/契約の整合、公開適格性は上記成功条件、信頼出典は管理された準備runと保護されたmanifestに由来すること、と分ける。hash単独は真正性を証明しない。hostで元assetとmanifestを比較し、通常コピー前後のhash・revision・scopeを再照合した別runのartifactRootだけを使う。信頼できない・改変・出典不明の資産は実行しない。準備runと再演runは別ID、別H2であり、後者の接続生成・キー読取・HTTP要求0を独立に証明する。コアAPI変更は前提とせず、既存証拠が不足すれば停止し代替案を別レビューする。
+
+UID/GID、容量制限、実ブラウザー観測、証拠保存は未実証。スパイクの結果が揃うまで実装可能性や安全性の実証済みとは扱わない。

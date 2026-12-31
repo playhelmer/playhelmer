@@ -156,3 +156,7 @@ README と e2e の自然言語による操作・検証の考え方を踏まえ�
 ### 2-A独立レビュー：実装着手不可
 
 ユーザー指摘に対応し、共有artifactRootのrun別コピー、評価browserの実効証拠、独立export profile、容量・再現性差異の設計を具体化した。独立レビューは、rendererの対象処理前の検査強制と、revisionの真正性／公開適格性を既存保存データから再検証できるかを未解決の重要課題としてNO-GOとした。[レビュー記録](phase2a-independent-review.md)と[設計案](phase2a-design.md)に反映。実装・追加技術検証の承認は含まない。
+
+### MVP範囲の再整理と限定スパイク案
+
+`kiro-spec-design` と `kiro-validate-design` の既存統合点・レビューゲートを参照し、9f76eefのNO-GOを履歴として維持。全renderer処理前の個別制御を必須から外す受入条件変更案と、同一実browserについての時点観測・監視不足時停止を提案する。任意Encoreの出典基盤を新設せず、既存controlled modelとReporter/Publisherを使う管理された準備runを出典候補とする。`publish()` のpublishedだけではrecordSavedがfalseになり得るため、保存済みpublication記録と実行証跡の照合が必要。[スパイク計画](phase2a-spike-plan.md)は未実施・別承認。設計や既存承認状態を変更しない。
