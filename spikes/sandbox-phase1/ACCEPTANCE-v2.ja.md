@@ -88,3 +88,5 @@ Baselineのusernsプローブでの停止は比較結果として保持する。
 NodeのVM-SSHと、ChromiumのVM-HTTPSが別検査になっていることを確認する。Candidateの終了値0、result=PASS、全検査成功、コンテナ削除が必要。修正版もGCPで実測するまでは成立性未確認であり、フェーズ2へ進まない。
 
 既定・候補Seccomp JSON、追加7ルール、AppArmor、Dockerの隔離オプションは変更していない。既定SHA256は6416b47770785a41ac59073cdc77d9fe98517df2799dc83ef207e622de3053f6、候補SHA256は4dc81c0d5fd1e5fa16309c06877b5742d1dbff6f74f142966d017e502ad39af0。
+
+> **現状の補足**：上記の未確認記述は作成当時の履歴。549136f phase1-v2は2026-12-29にGCP受入条件を満たしたとユーザーが報告済み。Codexによる原本照合は未実施。[GCP台帳](GCP-RESULTS.ja.md)を参照。

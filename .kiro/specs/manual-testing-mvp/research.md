@@ -122,7 +122,7 @@ README と e2e の自然言語による操作・検証の考え方を踏まえ�
 | --- | --- | --- |
 | 6.1/6.3、designブラウザー操作境界、task 1.4 | spikes/isolated.sh、spikes/network.ts、src/petclinic/browser.ts | Constraint：旧127.0.0.1:18765限定とnetwork noneのlo全許可は非同等。製品の操作先限定要件は保持し、環境保証差分をレビューする |
 | 2.2/2.3、6.2/6.4 | examples/petclinic/openai-model.ts、fixtures.ts、setup.md | Missing：新offline環境からの実モデル接続と認可仲介。Unknown：既存実モデル例のbrowserへのキー非伝播の実測、IPC・キーの主体分離、モデルゼロ計数の対応 |
-| 4.1〜4.5 | phase1 VALIDATION、報告要約、ACCEPTANCE-v2 | Constraint：履歴のFAILを再採点しない。Unknown：新条件のGCP成立性と原本対応 |
+| 4.1〜4.5 | phase1 VALIDATION、報告要約、ACCEPTANCE-v2 | Constraint：履歴のFAILを再採点しない。ユーザー報告：549136fの新条件はGCP合格。Unknown：原本の独立照合 |
 | 公開API方針・5.1/5.2、design責任境界 | src/fixture.ts、対象のPetclinicModel契約、dependency-boundary試験 | Constraint：同一Page・既存act/assert・報告・依存方向を維持。Missing：新構成のfixture/route/teardown統合検証 |
 | 5.3/5.4/5.5 | src/petclinic/export.ts、tests/export.test.ts、独立起動素材 | Missing：新環境での独立セットアップ検証。Constraint：モデル仲介を依存にせず、再出力前の資産を保持 |
 | task 5.3正式測定 | tests/mvp-acceptance-plan.md、空テンプレート | Constraint：測定前のplan/profile固定と別run証拠。環境準備を正式測定へ加算しない |
@@ -148,3 +148,7 @@ README と e2e の自然言語による操作・検証の考え方を踏まえ�
 ### 段階別承認
 
 次は要件差分ER-01〜13のレビュー。採用後に詳細設計へ反映し、モデル仲介の方式・信頼境界・互換性をレビューする。その後にタスクと受入計画の変更、フェーズ2実装を個別承認する。spec.jsonの既存approvedフラグは過去の仕様に対するもので、新差分の承認根拠にしない。今回は変更していない。
+
+### 2-A設計の追記（承認待ち）
+
+`kiro-spec-design` のintegration discovery・synthesis・review gateを参照。既存run-fixture-integration.shはisolated.shに依存し、評価スモークrun.mjsは固定コマンド専用、exportは独自isolated素材を出力する。共通課題は実行profileと入力・出力・証拠の固定であり、汎用ジョブ基盤やモデル仲介を2-Aに導入しない。Docker/Playwrightの既存機能とphase1診断を使い、限定modeの評価用runnerとsnapshotだけを新設する候補。snapshotのdirty/未追跡、認証除外、独立exportの既存利用者互換性、RO/writable mountのUID、再ビルド時のbase digest/apt snapshotと配布hashは未実証。詳細は [2-A設計案](phase2a-design.md)。設計・タスク承認前に実装しない。
